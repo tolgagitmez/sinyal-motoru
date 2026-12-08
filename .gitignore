@@ -1,0 +1,19 @@
+# Ortam değişkenleri (gizli anahtarlar)
+.env
+
+# Python önbellek ve derlenmiş dosyalar
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Sanal ortamlar
+.venv/
+venv/
+env/
+
+# İşletim sistemi ve IDE dosyaları
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
