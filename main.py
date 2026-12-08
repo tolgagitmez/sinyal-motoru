@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import asyncio
@@ -20,6 +20,13 @@ import httpx
 import pandas as pd
 from pydantic import BaseModel
 import yfinance as yf
+
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
 
 # .env dosyasındaki ortam değişkenlerini yükle
 load_dotenv()
@@ -48,6 +55,7 @@ TELEGRAM_COOLDOWN_SANIYE = int(os.getenv("TELEGRAM_COOLDOWN_SANIYE", "3600"))
 TARAMA_ARALIGI_DAKIKA = int(os.getenv("TARAMA_ARALIGI_DAKIKA", "5"))
 TARAMA_ZAMAN_DILIMI = os.getenv("TARAMA_ZAMAN_DILIMI", "1h").strip() or "1h"
 DB_PATH = os.getenv("DB_PATH", "sinyal_motoru.db").strip() or "sinyal_motoru.db"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 BILDIRIM_SINYALLERI = {"GÜÇLÜ AL (DİP)", "GÜÇLÜ SAT (TEPE)"}
 
@@ -170,102 +178,178 @@ def hisse_verisi_cek(sembol: str, zaman_dilimi: str = "1h") -> pd.DataFrame:
     return df.rename(columns={"High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
 
 
-# --- KALICI SQLITE VERİTABANI KATMANI ---
-def db_baglan() -> sqlite3.Connection:
-    """SQLite veritabanı bağlantısı döndürür."""
-    db_dir = os.path.dirname(DB_PATH)
-    if db_dir:
-        os.makedirs(db_dir, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    return conn
+# --- ÇİFT MODLU VERİTABANI KATMANI (SUPABASE POSTGRESQL + YEREL SQLITE) ---
+def postgres_aktif_mi() -> bool:
+    """DATABASE_URL tanımlı ve psycopg kuruluysa PostgreSQL (Supabase) modunu kullanır."""
+    return bool(DATABASE_URL and psycopg is not None)
+
+
+def _sql_uyarla(sql: str, pg: bool) -> str:
+    """SQLite '?' yer tutucularını PostgreSQL '%s' biçimine çevirir."""
+    if not pg:
+        return sql
+    return sql.replace("?", "%s")
+
+
+class _DbOturum:
+    """SQLite ve PostgreSQL için tek tip sorgu arayüzü."""
+
+    def __init__(self, conn, pg: bool):
+        self.conn = conn
+        self.pg = pg
+
+    def execute(self, sql: str, params: tuple = ()):
+        uyarlanmis = _sql_uyarla(sql, self.pg)
+        if self.pg:
+            cur = self.conn.cursor()
+            cur.execute(uyarlanmis, params)
+            return cur
+        return self.conn.execute(uyarlanmis, params)
+
+    def fetchone(self, sql: str, params: tuple = ()) -> dict | None:
+        cur = self.execute(sql, params)
+        row = cur.fetchone()
+        return dict(row) if row is not None else None
+
+    def fetchall(self, sql: str, params: tuple = ()) -> list[dict]:
+        cur = self.execute(sql, params)
+        return [dict(r) for r in cur.fetchall()]
+
+
+@contextmanager
+def db_baglan():
+    """DATABASE_URL varsa Supabase PostgreSQL'e, yoksa yerel SQLite'a bağlanır."""
+    if postgres_aktif_mi():
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+        try:
+            yield _DbOturum(conn, pg=True)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    else:
+        db_dir = os.path.dirname(DB_PATH)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+        conn = sqlite3.connect(DB_PATH, timeout=15)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield _DbOturum(conn, pg=False)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def veritabani_baslat():
-    """Tabloları oluşturur ve varsa eski JSON dosyalarındaki verileri otomatik aktarır."""
-    with db_baglan() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS semboller (
-                sembol TEXT NOT NULL,
-                piyasa TEXT NOT NULL,
-                eklenme_zamani TEXT NOT NULL,
-                PRIMARY KEY (sembol, piyasa)
-            );
+    """Tabloları oluşturur ve boşsa eski JSON/varsayılan verileri otomatik aktarır."""
+    pg = postgres_aktif_mi()
+    id_tipi = "SERIAL PRIMARY KEY" if pg else "INTEGER PRIMARY KEY AUTOINCREMENT"
 
-            CREATE TABLE IF NOT EXISTS pozisyonlar (
-                sembol TEXT PRIMARY KEY,
-                piyasa TEXT NOT NULL,
-                alis_fiyati REAL NOT NULL,
-                en_yuksek_fiyat REAL NOT NULL,
-                hedef_1 REAL NOT NULL,
-                hedef_2 REAL,
-                stop_loss REAL NOT NULL,
-                iz_suren_yuzde REAL NOT NULL DEFAULT 3.0,
-                yatirim_tutari REAL,
-                eklenme_zamani TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sinyal_gecmisi (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sembol TEXT NOT NULL,
-                piyasa TEXT NOT NULL,
-                sinyal TEXT NOT NULL,
-                skor INTEGER,
-                giris_fiyati REAL NOT NULL,
-                hedef_1 REAL,
-                stop_loss REAL,
-                rsi REAL,
-                zaman TEXT NOT NULL,
-                durum TEXT NOT NULL DEFAULT 'ACIK',
-                cikis_fiyati REAL,
-                getiri_yuzde REAL,
-                kapanis_zamani TEXT
-            );
-
-            CREATE TABLE IF NOT EXISTS fiyat_alarmlari (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sembol TEXT NOT NULL,
-                piyasa TEXT NOT NULL,
-                hedef_fiyat REAL NOT NULL,
-                yon TEXT NOT NULL,
-                aktif INTEGER NOT NULL DEFAULT 1,
-                olusturma_zamani TEXT NOT NULL
-            );
-            """
+    ddl_ifadeleri = [
+        """
+        CREATE TABLE IF NOT EXISTS semboller (
+            sembol TEXT NOT NULL,
+            piyasa TEXT NOT NULL,
+            eklenme_zamani TEXT NOT NULL,
+            PRIMARY KEY (sembol, piyasa)
         )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS pozisyonlar (
+            sembol TEXT PRIMARY KEY,
+            piyasa TEXT NOT NULL,
+            alis_fiyati REAL NOT NULL,
+            en_yuksek_fiyat REAL NOT NULL,
+            hedef_1 REAL NOT NULL,
+            hedef_2 REAL,
+            stop_loss REAL NOT NULL,
+            iz_suren_yuzde REAL NOT NULL DEFAULT 3.0,
+            yatirim_tutari REAL,
+            eklenme_zamani TEXT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS sinyal_gecmisi (
+            id {id_tipi},
+            sembol TEXT NOT NULL,
+            piyasa TEXT NOT NULL,
+            sinyal TEXT NOT NULL,
+            skor INTEGER,
+            giris_fiyati REAL NOT NULL,
+            hedef_1 REAL,
+            stop_loss REAL,
+            rsi REAL,
+            zaman TEXT NOT NULL,
+            durum TEXT NOT NULL DEFAULT 'ACIK',
+            cikis_fiyati REAL,
+            getiri_yuzde REAL,
+            kapanis_zamani TEXT
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS fiyat_alarmlari (
+            id {id_tipi},
+            sembol TEXT NOT NULL,
+            piyasa TEXT NOT NULL,
+            hedef_fiyat REAL NOT NULL,
+            yon TEXT NOT NULL,
+            aktif INTEGER NOT NULL DEFAULT 1,
+            olusturma_zamani TEXT NOT NULL
+        )
+        """,
+    ]
 
-        mevcut_sembol_sayisi = conn.execute("SELECT COUNT(*) FROM semboller").fetchone()[0]
-        if mevcut_sembol_sayisi == 0:
+    with db_baglan() as db:
+        for ddl in ddl_ifadeleri:
+            db.execute(ddl)
+
+        sayim_row = db.fetchone("SELECT COUNT(*) AS adet FROM semboller")
+        if (sayim_row or {}).get("adet", 0) == 0:
             kaynak = VARSAYILAN_SEMBOLLER
             if os.path.exists(DOSYA_ADI):
                 try:
                     with open(DOSYA_ADI, "r", encoding="utf-8") as f:
                         kaynak = json.load(f)
-                    logger.info("Eski %s verileri SQLite veritabanına aktarıldı.", DOSYA_ADI)
+                    logger.info("Eski %s verileri veritabanına aktarıldı.", DOSYA_ADI)
                 except Exception as e:
                     logger.warning("%s okunamadı, varsayılan semboller yüklenecek: %s", DOSYA_ADI, e)
 
             simdi = simdi_tr().strftime("%Y-%m-%d %H:%M:%S")
+            ekle_sql = (
+                "INSERT INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?) ON CONFLICT DO NOTHING"
+                if pg
+                else "INSERT OR IGNORE INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)"
+            )
             for piyasa in ("Kripto", "Hisse"):
                 for sembol in kaynak.get(piyasa, []):
-                    conn.execute(
-                        "INSERT OR IGNORE INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)",
-                        (sembol, piyasa, simdi),
-                    )
+                    db.execute(ekle_sql, (sembol, piyasa, simdi))
 
-        mevcut_poz_sayisi = conn.execute("SELECT COUNT(*) FROM pozisyonlar").fetchone()[0]
-        if mevcut_poz_sayisi == 0 and os.path.exists(POZISYON_DOSYASI):
+        poz_sayim = db.fetchone("SELECT COUNT(*) AS adet FROM pozisyonlar")
+        if (poz_sayim or {}).get("adet", 0) == 0 and os.path.exists(POZISYON_DOSYASI):
             try:
                 with open(POZISYON_DOSYASI, "r", encoding="utf-8") as f:
                     eski_pozlar = json.load(f)
+                poz_sql = (
+                    """
+                    INSERT INTO pozisyonlar
+                    (sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    """
+                    if pg
+                    else """
+                    INSERT OR IGNORE INTO pozisyonlar
+                    (sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """
+                )
                 for p in eski_pozlar:
-                    conn.execute(
-                        """
-                        INSERT OR IGNORE INTO pozisyonlar
-                        (sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+                    db.execute(
+                        poz_sql,
                         (
                             p["sembol"],
                             p["piyasa"],
@@ -279,49 +363,41 @@ def veritabani_baslat():
                             p.get("eklenme_zamani", simdi_tr().strftime("%Y-%m-%d %H:%M")),
                         ),
                     )
-                if eski_pozlar:
-                    logger.info("Eski %s verileri SQLite veritabanına aktarıldı.", POZISYON_DOSYASI)
             except Exception as e:
                 logger.warning("%s aktarılırken hata: %s", POZISYON_DOSYASI, e)
 
 
 def sembolleri_yukle() -> dict:
-    """Takip listesini SQLite veritabanından yükler."""
+    """Takip listesini veritabanından yükler."""
     veritabani_baslat()
     sonuc = {"Kripto": [], "Hisse": []}
-    with db_baglan() as conn:
-        for row in conn.execute("SELECT sembol, piyasa FROM semboller ORDER BY rowid ASC"):
+    with db_baglan() as db:
+        for row in db.fetchall("SELECT sembol, piyasa FROM semboller ORDER BY eklenme_zamani ASC, sembol ASC"):
             if row["piyasa"] in sonuc:
                 sonuc[row["piyasa"]].append(row["sembol"])
     return sonuc
 
 
 def pozisyonlari_yukle() -> list[dict]:
-    """Kullanıcının aldığı pozisyonları SQLite veritabanından yükler."""
+    """Kullanıcının aldığı pozisyonları veritabanından yükler."""
     veritabani_baslat()
-    with db_baglan() as conn:
-        rows = conn.execute("SELECT * FROM pozisyonlar ORDER BY eklenme_zamani DESC").fetchall()
-        return [dict(r) for r in rows]
+    with db_baglan() as db:
+        return db.fetchall("SELECT * FROM pozisyonlar ORDER BY eklenme_zamani DESC")
 
 
 def pozisyon_zirve_guncelle(sembol: str, yeni_zirve: float):
-    """Pozisyonun görülen en yüksek fiyatını SQLite'ta günceller."""
-    with db_baglan() as conn:
-        conn.execute(
-            "UPDATE pozisyonlar SET en_yuksek_fiyat = ? WHERE sembol = ?",
-            (yeni_zirve, sembol),
-        )
+    """Pozisyonun görülen en yüksek fiyatını veritabanında günceller."""
+    with db_baglan() as db:
+        db.execute("UPDATE pozisyonlar SET en_yuksek_fiyat = ? WHERE sembol = ?", (yeni_zirve, sembol))
 
 
 def alarmlari_yukle(sadece_aktif: bool = True) -> list[dict]:
-    """Özel fiyat alarmlarını SQLite'tan döndürür."""
+    """Özel fiyat alarmlarını veritabanından döndürür."""
     veritabani_baslat()
-    with db_baglan() as conn:
+    with db_baglan() as db:
         if sadece_aktif:
-            rows = conn.execute("SELECT * FROM fiyat_alarmlari WHERE aktif = 1 ORDER BY id DESC").fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM fiyat_alarmlari ORDER BY id DESC LIMIT 50").fetchall()
-        return [dict(r) for r in rows]
+            return db.fetchall("SELECT * FROM fiyat_alarmlari WHERE aktif = 1 ORDER BY id DESC")
+        return db.fetchall("SELECT * FROM fiyat_alarmlari ORDER BY id DESC LIMIT 50")
 
 
 def sinyal_gecmisine_kaydet(veri: dict):
@@ -331,19 +407,15 @@ def sinyal_gecmisine_kaydet(veri: dict):
 
     veritabani_baslat()
     esik = (simdi_tr() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
-    with db_baglan() as conn:
-        var_mi = conn.execute(
-            """
-            SELECT id FROM sinyal_gecmisi
-            WHERE sembol = ? AND sinyal = ? AND zaman >= ?
-            LIMIT 1
-            """,
+    with db_baglan() as db:
+        var_mi = db.fetchone(
+            "SELECT id FROM sinyal_gecmisi WHERE sembol = ? AND sinyal = ? AND zaman >= ? LIMIT 1",
             (veri["sembol"], veri["sinyal"], esik),
-        ).fetchone()
+        )
         if var_mi:
             return
 
-        conn.execute(
+        db.execute(
             """
             INSERT INTO sinyal_gecmisi
             (sembol, piyasa, sinyal, skor, giris_fiyati, hedef_1, stop_loss, rsi, zaman, durum)
@@ -370,8 +442,8 @@ def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
     veritabani_baslat()
     simdi = simdi_tr().strftime("%Y-%m-%d %H:%M:%S")
 
-    with db_baglan() as conn:
-        aciklar = conn.execute("SELECT * FROM sinyal_gecmisi WHERE durum = 'ACIK'").fetchall()
+    with db_baglan() as db:
+        aciklar = db.fetchall("SELECT * FROM sinyal_gecmisi WHERE durum = 'ACIK'")
         for row in aciklar:
             guncel = fiyat_haritasi.get(row["sembol"])
             if guncel is None or row["giris_fiyati"] <= 0:
@@ -395,7 +467,7 @@ def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
                     degisim = -abs(degisim)
 
             if yeni_durum:
-                conn.execute(
+                db.execute(
                     """
                     UPDATE sinyal_gecmisi
                     SET durum = ?, cikis_fiyati = ?, getiri_yuzde = ?, kapanis_zamani = ?
@@ -408,13 +480,10 @@ def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
 def sinyal_gecmisi_ozeti(limit: int = 50) -> dict:
     """Kayıtlı sinyal geçmişini ve genel performans özetini döndürür."""
     veritabani_baslat()
-    with db_baglan() as conn:
-        rows = conn.execute(
-            "SELECT * FROM sinyal_gecmisi ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
-        veriler = [dict(r) for r in rows]
+    with db_baglan() as db:
+        veriler = db.fetchall("SELECT * FROM sinyal_gecmisi ORDER BY id DESC LIMIT ?", (limit,))
+        tum = db.fetchall("SELECT durum, getiri_yuzde FROM sinyal_gecmisi")
 
-        tum = conn.execute("SELECT durum, getiri_yuzde FROM sinyal_gecmisi").fetchall()
         toplam = len(tum)
         basarili = sum(1 for r in tum if r["durum"] in ("HEDEF TUTTU", "DÜŞÜŞ TUTTU"))
         basarisiz = sum(1 for r in tum if r["durum"] in ("STOP OLDU", "TERSTE KALDI"))
@@ -1070,8 +1139,8 @@ async def fiyat_alarmlarini_kontrol_et(zaman_dilimi: str):
                 f"💰 <b>Güncel Fiyat:</b> {fiyat} {para}"
             )
             await telegram_direkt_mesaj_gonder(mesaj)
-            with db_baglan() as conn:
-                conn.execute("UPDATE fiyat_alarmlari SET aktif = 0 WHERE id = ?", (al["id"],))
+            with db_baglan() as db:
+                db.execute("UPDATE fiyat_alarmlari SET aktif = 0 WHERE id = ?", (al["id"],))
             logger.info("Fiyat alarmı tetiklendi ve kapatıldı: %s @ %s", al["sembol"], hedef)
 
 
@@ -1144,8 +1213,8 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
         yon = "USTUNDE" if (guncel is None or hedef >= guncel) else "ALTINDA"
 
         veritabani_baslat()
-        with db_baglan() as conn:
-            conn.execute(
+        with db_baglan() as db:
+            db.execute(
                 "INSERT INTO fiyat_alarmlari (sembol, piyasa, hedef_fiyat, yon, aktif, olusturma_zamani) VALUES (?, ?, ?, ?, 1, ?)",
                 (sembol, piyasa, hedef, yon, simdi_tr().strftime("%Y-%m-%d %H:%M")),
             )
@@ -1173,8 +1242,9 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
         poz_sayisi = len(pozisyonlari_yukle())
         alarm_sayisi = len(alarmlari_yukle(sadece_aktif=True))
         gecmis = sinyal_gecmisi_ozeti(limit=5)["ozet"]
+        db_modu = "PostgreSQL (Bulut)" if postgres_aktif_mi() else "SQLite (Yerel)"
         return (
-            f"✅ <b>Sinyal Motoru Aktif (SQLite)</b>\n"
+            f"✅ <b>Sinyal Motoru Aktif ({db_modu})</b>\n"
             f"📋 Takip: {len(liste.get('Kripto', []))} Kripto, {len(liste.get('Hisse', []))} Hisse\n"
             f"🎯 Pozisyon: {poz_sayisi} | 🔔 Aktif Alarm: {alarm_sayisi} | 📜 Sinyal: {gecmis['toplam']}\n"
             f"⏱️ Tarama: Her {TARAMA_ARALIGI_DAKIKA} dk ({TARAMA_ZAMAN_DILIMI}) | 🕒 TR: {simdi_tr().strftime('%H:%M')}"
@@ -1242,13 +1312,13 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
                 sembol = f"{sembol}/USDT"
 
         veritabani_baslat()
-        with db_baglan() as conn:
-            var_mi = conn.execute(
-                "SELECT 1 FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, piyasa)
-            ).fetchone()
+        with db_baglan() as db:
+            var_mi = db.fetchone(
+                "SELECT 1 AS x FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, piyasa)
+            )
             if var_mi:
                 return f"ℹ️ <b>{sembol}</b> zaten takip listende var."
-            conn.execute(
+            db.execute(
                 "INSERT INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)",
                 (sembol, piyasa, simdi_tr().strftime("%Y-%m-%d %H:%M:%S")),
             )
@@ -1282,7 +1352,6 @@ async def telegram_komut_dinleyici():
                             if cevap:
                                 await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id)
                 elif yanit.status_code == 409:
-                    # Deploy sırasında eski konteyner kapanana kadar kısa bekleme
                     await asyncio.sleep(10)
                 else:
                     await asyncio.sleep(5)
@@ -1392,7 +1461,7 @@ async def arka_plan_taramasi():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Uygulama açılışında SQLite veritabanını, tarayıcıyı, TR saatli sabah özetini ve Telegram dinleyicisini başlatır."""
+    """Uygulama açılışında veritabanını (Supabase/SQLite), tarayıcıyı ve Telegram dinleyicisini başlatır."""
     global telegram_dinleyici_gorevi
     veritabani_baslat()
 
@@ -1417,9 +1486,10 @@ async def lifespan(app: FastAPI):
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
         telegram_dinleyici_gorevi = asyncio.create_task(telegram_komut_dinleyici())
 
+    db_etiket = "PostgreSQL (Supabase)" if postgres_aktif_mi() else f"SQLite ({DB_PATH})"
     logger.info(
-        "Arka plan tarayıcısı başlatıldı (SQLite: %s, her %d dk, sabah özeti: 09:45 TR).",
-        DB_PATH,
+        "Arka plan tarayıcısı başlatıldı (Veritabanı: %s, her %d dk, sabah özeti: 09:45 TR).",
+        db_etiket,
         TARAMA_ARALIGI_DAKIKA,
     )
     try:
@@ -1448,10 +1518,10 @@ app.add_middleware(
 
 @app.get("/saglik")
 def saglik_kontrolu():
-    """Sunucu, veritabanı, zamanlayıcı ve Telegram bot durumunu döndürür."""
+    """Sunucu, veritabanı modu, zamanlayıcı ve Telegram bot durumunu döndürür."""
     return {
         "durum": "aktif",
-        "veritabani": DB_PATH,
+        "veritabani": "PostgreSQL (Bulut)" if postgres_aktif_mi() else f"SQLite ({DB_PATH})",
         "tarayici_aktif": scheduler.running,
         "tarama_araligi_dakika": TARAMA_ARALIGI_DAKIKA,
         "telegram_yapilandirildi": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
@@ -1477,13 +1547,13 @@ def sembol_ekle(istek: SembolIstek):
     if istek.piyasa == "Kripto" and "/" not in sembol:
         sembol = f"{sembol}/USDT"
 
-    with db_baglan() as conn:
-        var_mi = conn.execute(
-            "SELECT 1 FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, istek.piyasa)
-        ).fetchone()
+    with db_baglan() as db:
+        var_mi = db.fetchone(
+            "SELECT 1 AS x FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, istek.piyasa)
+        )
         if var_mi:
             raise HTTPException(status_code=400, detail="Bu sembol zaten listede var.")
-        conn.execute(
+        db.execute(
             "INSERT INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)",
             (sembol, istek.piyasa, simdi_tr().strftime("%Y-%m-%d %H:%M:%S")),
         )
@@ -1493,10 +1563,8 @@ def sembol_ekle(istek: SembolIstek):
 @app.delete("/sembol-sil")
 def sembol_sil(sembol: str, piyasa: str):
     veritabani_baslat()
-    with db_baglan() as conn:
-        cur = conn.execute(
-            "DELETE FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, piyasa)
-        )
+    with db_baglan() as db:
+        cur = db.execute("DELETE FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, piyasa))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Sembol bulunamadı.")
     return {"mesaj": f"{sembol} silindi."}
@@ -1538,20 +1606,27 @@ def alarm_ekle(istek: FiyatAlarmIstek):
     if istek.hedef_fiyat <= 0:
         raise HTTPException(status_code=400, detail="Hedef fiyat pozitif olmalıdır.")
 
-    with db_baglan() as conn:
-        cur = conn.execute(
-            "INSERT INTO fiyat_alarmlari (sembol, piyasa, hedef_fiyat, yon, aktif, olusturma_zamani) VALUES (?, ?, ?, ?, 1, ?)",
-            (sembol, istek.piyasa, istek.hedef_fiyat, yon, simdi_tr().strftime("%Y-%m-%d %H:%M")),
-        )
-        alarm_id = cur.lastrowid
+    with db_baglan() as db:
+        if db.pg:
+            row = db.fetchone(
+                "INSERT INTO fiyat_alarmlari (sembol, piyasa, hedef_fiyat, yon, aktif, olusturma_zamani) VALUES (?, ?, ?, ?, 1, ?) RETURNING id",
+                (sembol, istek.piyasa, istek.hedef_fiyat, yon, simdi_tr().strftime("%Y-%m-%d %H:%M")),
+            )
+            alarm_id = row["id"] if row else None
+        else:
+            cur = db.execute(
+                "INSERT INTO fiyat_alarmlari (sembol, piyasa, hedef_fiyat, yon, aktif, olusturma_zamani) VALUES (?, ?, ?, ?, 1, ?)",
+                (sembol, istek.piyasa, istek.hedef_fiyat, yon, simdi_tr().strftime("%Y-%m-%d %H:%M")),
+            )
+            alarm_id = cur.lastrowid
     return {"mesaj": f"{sembol} için fiyat alarmı kuruldu.", "id": alarm_id}
 
 
 @app.delete("/alarm-sil")
 def alarm_sil(alarm_id: int):
     veritabani_baslat()
-    with db_baglan() as conn:
-        cur = conn.execute("DELETE FROM fiyat_alarmlari WHERE id = ?", (alarm_id,))
+    with db_baglan() as db:
+        cur = db.execute("DELETE FROM fiyat_alarmlari WHERE id = ?", (alarm_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Alarm bulunamadı.")
     return {"mesaj": "Alarm silindi."}
@@ -1580,11 +1655,11 @@ def pozisyon_ekle(istek: PozisyonIstek):
     sembol = istek.sembol.strip().upper()
     eklenme = simdi_tr().strftime("%Y-%m-%d %H:%M")
 
-    with db_baglan() as conn:
-        var_mi = conn.execute("SELECT 1 FROM pozisyonlar WHERE sembol = ?", (sembol,)).fetchone()
+    with db_baglan() as db:
+        var_mi = db.fetchone("SELECT 1 AS x FROM pozisyonlar WHERE sembol = ?", (sembol,))
         if var_mi:
             raise HTTPException(status_code=400, detail="Bu sembol zaten aldıklarım listesinde.")
-        conn.execute(
+        db.execute(
             """
             INSERT INTO pozisyonlar
             (sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
@@ -1610,8 +1685,8 @@ def pozisyon_ekle(istek: PozisyonIstek):
 @app.delete("/pozisyon-sil")
 def pozisyon_sil(sembol: str):
     veritabani_baslat()
-    with db_baglan() as conn:
-        cur = conn.execute("DELETE FROM pozisyonlar WHERE sembol = ?", (sembol,))
+    with db_baglan() as db:
+        cur = db.execute("DELETE FROM pozisyonlar WHERE sembol = ?", (sembol,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Pozisyon bulunamadı.")
     return {"mesaj": f"{sembol} pozisyonu kapatıldı."}
