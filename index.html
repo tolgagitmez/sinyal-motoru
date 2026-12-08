@@ -28,7 +28,16 @@
                 <p id="sonGuncelleme" class="text-slate-400 text-sm mt-1">Veriler yükleniyor...</p>
             </div>
 
-            <div class="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+            <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                <!-- Profil Seçici -->
+                <div class="flex items-center gap-1 bg-slate-800 rounded-lg border border-slate-700 px-2 py-1">
+                    <span class="text-xs text-slate-400">👤</span>
+                    <select id="profilSecici" onchange="profilDegistir()" class="bg-transparent text-white text-sm focus:outline-none pr-1">
+                        <option value="genel">Genel</option>
+                    </select>
+                    <button onclick="profilModalAc()" class="text-xs bg-slate-700 hover:bg-slate-600 text-emerald-300 px-2 py-1 rounded font-semibold" title="Yeni Profil Oluştur">+</button>
+                </div>
+
                 <select id="zamanDilimi" onchange="aktifSekmeyiYenile(true)" class="bg-slate-800 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-blue-500">
                     <option value="15m">15 Dakika</option>
                     <option value="1h" selected>1 Saat</option>
@@ -36,7 +45,7 @@
                     <option value="1d">1 Gün</option>
                 </select>
 
-                <button onclick="sesliUyariDegistir()" id="sesBtn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3.5 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5" title="Yeni GÜÇLÜ AL / GÜÇLÜ SAT veya Hedef uyarısında ses çal">
+                <button onclick="sesliUyariDegistir()" id="sesBtn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5" title="Yeni GÜÇLÜ AL / GÜÇLÜ SAT uyarısında ses çal">
                     <span id="sesIkon">🔇</span>
                     <span id="sesMetin">Ses: Kapalı</span>
                 </button>
@@ -47,7 +56,7 @@
             </div>
         </header>
 
-        <!-- Canlı Piyasa Rejimi Şeridi (BIST 100 • BTC • Korku & Açgözlülük) -->
+        <!-- Canlı Piyasa Rejimi Şeridi -->
         <div id="piyasaSeridi" class="hidden mb-5">
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div id="rejimBist" class="bg-slate-900/90 border border-slate-800 rounded-xl px-4 py-2.5 flex items-center justify-between text-xs"></div>
@@ -96,7 +105,7 @@
             </div>
         </div>
 
-        <!-- Fırsat Tarayıcı Kontrolleri (Kategori + Arama + Sıralama) -->
+        <!-- Fırsat Tarayıcı Kontrolleri -->
         <div id="firsatKontroller" class="hidden mb-6 space-y-3">
             <div class="bg-gradient-to-r from-slate-900 to-slate-900/70 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
@@ -127,7 +136,7 @@
             <div id="alarmListesi" class="flex flex-wrap gap-2"></div>
         </div>
 
-        <!-- Toplam Portföy Özeti (Aldıklarım sekmesi) -->
+        <!-- Toplam Portföy Özeti -->
         <div id="portfoyOzet" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6"></div>
 
         <!-- Sinyal Geçmişi Performans Özeti -->
@@ -152,6 +161,37 @@
         <footer class="mt-10 pt-5 border-t border-slate-800/80 text-center text-xs text-slate-500">
             Bu uygulama teknik analiz göstergelerine (RSI, Bollinger, MACD, ATR, Uyumsuzluk) dayalı bilgilendirme aracıdır; yatırım tavsiyesi değildir.
         </footer>
+    </div>
+
+    <!-- Yeni Profil Oluşturma Modalı -->
+    <div id="profilModal" onclick="if(event.target === this) profilModalKapat()" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-6 shadow-2xl">
+            <div class="flex justify-between items-center mb-4">
+                <div>
+                    <h3 class="text-lg font-bold text-white">Yeni Profil Oluştur</h3>
+                    <p class="text-xs text-slate-400">Kişiye özel takip listesi, portföy ve Telegram bildirimleri</p>
+                </div>
+                <button onclick="profilModalKapat()" class="text-slate-400 hover:text-white text-2xl leading-none">&times;</button>
+            </div>
+            <div class="space-y-3 text-sm">
+                <div>
+                    <label class="text-xs text-slate-400 block mb-1">Profil Adı (Örn: Kayhan)</label>
+                    <input id="yeniProfilAd" type="text" placeholder="Örn: Kayhan" class="w-full bg-slate-800 text-white rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-blue-500">
+                </div>
+                <div>
+                    <label class="text-xs text-slate-400 block mb-1">Telegram Chat ID (İsteğe bağlı)</label>
+                    <input id="yeniProfilChatId" type="text" placeholder="Örn: 910967553 (@userinfobot)" class="w-full bg-slate-800 text-white rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-blue-500">
+                </div>
+                <div>
+                    <label class="text-xs text-slate-400 block mb-1">4 Haneli PIN (İsteğe bağlı)</label>
+                    <input id="yeniProfilPin" type="password" placeholder="Boş bırakılabilir" class="w-full bg-slate-800 text-white rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-blue-500">
+                </div>
+            </div>
+            <div class="mt-5 flex gap-2">
+                <button onclick="profilModalKapat()" class="flex-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm font-semibold py-2.5 rounded-xl">İptal</button>
+                <button onclick="profilOlustur()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold py-2.5 rounded-xl">Oluştur</button>
+            </div>
+        </div>
     </div>
 
     <!-- Pozisyon & Kâr/Risk Hesaplayıcı Modalı -->
@@ -245,6 +285,88 @@
 
         const API_URL = apiAdresiniBelirle();
 
+        // --- ÇOKLU PROFİL YÖNETİMİ ---
+        const urlProfil = new URLSearchParams(window.location.search).get("profil");
+        let aktifProfil = (urlProfil || localStorage.getItem("aktifProfil") || "genel").toLowerCase();
+        let profilListesi = [];
+        let profilPinleri = {};
+
+        function profilBasliklari(ek = {}) {
+            const h = { ...ek };
+            if (profilPinleri[aktifProfil]) h["X-Profil-Pin"] = profilPinleri[aktifProfil];
+            return h;
+        }
+
+        function pinGerekirseIste(profilAd) {
+            const p = profilListesi.find(x => x.ad === profilAd);
+            if (p && p.pin_korumali && !profilPinleri[profilAd]) {
+                const girilen = prompt(`${p.gorunen_ad} profili PIN korumalı. PIN kodunu girin:`);
+                if (girilen !== null) profilPinleri[profilAd] = girilen;
+            }
+        }
+
+        async function profilleriYukle() {
+            try {
+                const res = await fetch(`${API_URL}/profiller`);
+                if (!res.ok) return;
+                const d = await res.json();
+                profilListesi = d.veriler || [];
+                const secici = document.getElementById("profilSecici");
+                secici.innerHTML = profilListesi.map(p =>
+                    `<option value="${p.ad}" ${p.ad === aktifProfil ? "selected" : ""}>${p.gorunen_ad}${p.pin_korumali ? " 🔒" : ""}</option>`
+                ).join("");
+                if (!profilListesi.some(p => p.ad === aktifProfil)) {
+                    aktifProfil = "genel";
+                    secici.value = "genel";
+                }
+            } catch (err) {
+                console.warn("Profiller yüklenemedi:", err);
+            }
+        }
+
+        function profilDegistir() {
+            aktifProfil = document.getElementById("profilSecici").value;
+            localStorage.setItem("aktifProfil", aktifProfil);
+            pinGerekirseIste(aktifProfil);
+            aktifSekmeyiYenile(false);
+        }
+
+        function profilModalAc() {
+            document.getElementById("yeniProfilAd").value = "";
+            document.getElementById("yeniProfilChatId").value = "";
+            document.getElementById("yeniProfilPin").value = "";
+            document.getElementById("profilModal").classList.remove("hidden");
+        }
+
+        function profilModalKapat() {
+            document.getElementById("profilModal").classList.add("hidden");
+        }
+
+        async function profilOlustur() {
+            const ad = document.getElementById("yeniProfilAd").value.trim();
+            const telegram_chat_id = document.getElementById("yeniProfilChatId").value.trim() || null;
+            const pin = document.getElementById("yeniProfilPin").value.trim() || null;
+            if (!ad) { alert("Lütfen bir profil adı yazın."); return; }
+
+            try {
+                const res = await fetch(`${API_URL}/profil-ekle`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ ad, telegram_chat_id, pin })
+                });
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.detail || "Profil oluşturulamadı");
+                aktifProfil = d.ad;
+                localStorage.setItem("aktifProfil", aktifProfil);
+                if (pin) profilPinleri[aktifProfil] = pin;
+                profilModalKapat();
+                await profilleriYukle();
+                aktifSekmeyiYenile(false);
+            } catch (err) {
+                alert("Hata: " + err.message);
+            }
+        }
+
         let aktifMod = "TAKIP";
         let aktifFiltre = "TUMU";
         let firsatKategori = "TUMU";
@@ -287,7 +409,6 @@
                 } else {
                     uyariEl.classList.add("hidden");
                 }
-
                 document.getElementById("piyasaSeridi").classList.remove("hidden");
             } catch (err) {
                 console.warn("Piyasa özeti alınamadı:", err);
@@ -297,7 +418,7 @@
         // --- ÖZEL FİYAT ALARMLARI ---
         async function alarmlariCek() {
             try {
-                const res = await fetch(`${API_URL}/alarmlar`);
+                const res = await fetch(`${API_URL}/alarmlar?profil=${encodeURIComponent(aktifProfil)}`);
                 if (!res.ok) return;
                 const d = await res.json();
                 alarmVerileri = d.veriler || [];
@@ -328,20 +449,18 @@
 
         async function alarmKur(sembol, piyasa, guncelFiyat, event) {
             if (event) event.stopPropagation();
+            pinGerekirseIste(aktifProfil);
             const para = sembol.endsWith(".IS") ? "₺" : "$";
             const giris = prompt(`${sembol} için hedef alarm fiyatı girin (Güncel: ${guncelFiyat} ${para}):`, guncelFiyat);
             if (giris === null) return;
             const hedef = parseFloat(giris.replace(",", "."));
-            if (isNaN(hedef) || hedef <= 0) {
-                alert("Geçerli bir fiyat girin.");
-                return;
-            }
+            if (isNaN(hedef) || hedef <= 0) { alert("Geçerli bir fiyat girin."); return; }
             const yon = hedef >= guncelFiyat ? "USTUNDE" : "ALTINDA";
             try {
                 const res = await fetch(`${API_URL}/alarm-ekle`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ sembol, piyasa, hedef_fiyat: hedef, yon })
+                    headers: profilBasliklari({ "Content-Type": "application/json" }),
+                    body: JSON.stringify({ sembol, piyasa, hedef_fiyat: hedef, yon, profil: aktifProfil })
                 });
                 const d = await res.json();
                 if (!res.ok) throw new Error(d.detail || "Alarm kurulamadı");
@@ -352,15 +471,20 @@
         }
 
         async function alarmSil(alarmId) {
+            pinGerekirseIste(aktifProfil);
             try {
-                await fetch(`${API_URL}/alarm-sil?alarm_id=${alarmId}`, { method: "DELETE" });
+                const res = await fetch(`${API_URL}/alarm-sil?alarm_id=${alarmId}&profil=${encodeURIComponent(aktifProfil)}`, {
+                    method: "DELETE",
+                    headers: profilBasliklari()
+                });
+                if (!res.ok) { const d = await res.json(); throw new Error(d.detail); }
                 alarmlariCek();
             } catch (err) {
                 alert("Hata: " + err.message);
             }
         }
 
-        // --- SESLİ UYARI (Web Audio API) ---
+        // --- SESLİ UYARI ---
         let sesliUyariAktif = localStorage.getItem("sesliUyariAktif") === "true";
         let sesBaglami = null;
         let ilkTaramaTamamlandi = false;
@@ -370,15 +494,14 @@
             const btn = document.getElementById("sesBtn");
             const ikon = document.getElementById("sesIkon");
             const metin = document.getElementById("sesMetin");
-
             if (sesliUyariAktif) {
                 ikon.textContent = "🔊";
                 metin.textContent = "Ses: Açık";
-                btn.className = "bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-sm font-medium px-3.5 py-2 rounded-lg border border-emerald-500/50 transition flex items-center gap-1.5";
+                btn.className = "bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-sm font-medium px-3 py-2 rounded-lg border border-emerald-500/50 transition flex items-center gap-1.5";
             } else {
                 ikon.textContent = "🔇";
                 metin.textContent = "Ses: Kapalı";
-                btn.className = "bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3.5 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5";
+                btn.className = "bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5";
             }
         }
 
@@ -409,9 +532,7 @@
                     osc.start(baslangic + i * 0.16);
                     osc.stop(baslangic + i * 0.16 + 0.26);
                 });
-            } catch (err) {
-                console.warn("Sesli uyarı çalınamadı:", err);
-            }
+            } catch (err) {}
         }
 
         function sesliUyariDegistir() {
@@ -424,7 +545,6 @@
         function yeniGucluSinyalleriKontrolEt(veriler) {
             const guncelGucluSinyaller = new Set();
             let yeniSinyalTuru = null;
-
             veriler.forEach(item => {
                 if (item.hata || !item.sinyal) return;
                 const gucluAl = item.sinyal.includes("GÜÇLÜ AL");
@@ -437,7 +557,6 @@
                     }
                 }
             });
-
             if (sesliUyariAktif && yeniSinyalTuru) uyariSesiCal(yeniSinyalTuru);
             oncekiGucluSinyaller = guncelGucluSinyaller;
             ilkTaramaTamamlandi = true;
@@ -446,6 +565,7 @@
         // --- POZİSYON & KÂR/RİSK HESAPLAYICI MODALI ---
         function pozModalAc(sembol, piyasa, fiyat, hedef1, hedef2, stopLoss, event) {
             if (event) event.stopPropagation();
+            pinGerekirseIste(aktifProfil);
             const para = sembol.endsWith(".IS") ? "₺" : "$";
             seciliPozTaslak = { sembol, piyasa, para };
 
@@ -475,19 +595,12 @@
             const h1 = parseFloat(document.getElementById("pozH1").value) || 0;
             const h2 = parseFloat(document.getElementById("pozH2").value) || 0;
             const sl = parseFloat(document.getElementById("pozStop").value) || 0;
-
-            if (alis <= 0 || tutar <= 0) {
-                document.getElementById("ozetAdet").textContent = "-";
-                return;
-            }
+            if (alis <= 0 || tutar <= 0) { document.getElementById("ozetAdet").textContent = "-"; return; }
 
             const adet = tutar / alis;
-            const kar1 = (h1 - alis) * adet;
-            const kar1Y = ((h1 - alis) / alis) * 100;
-            const kar2 = (h2 - alis) * adet;
-            const kar2Y = ((h2 - alis) / alis) * 100;
-            const risk = (sl - alis) * adet;
-            const riskY = ((sl - alis) / alis) * 100;
+            const kar1 = (h1 - alis) * adet, kar1Y = ((h1 - alis) / alis) * 100;
+            const kar2 = (h2 - alis) * adet, kar2Y = ((h2 - alis) / alis) * 100;
+            const risk = (sl - alis) * adet, riskY = ((sl - alis) / alis) * 100;
 
             document.getElementById("ozetAdet").textContent = adet < 1 ? adet.toFixed(4) : adet.toFixed(2);
             document.getElementById("ozetKar1").textContent = `+${kar1.toFixed(0)} ${para} (+%${kar1Y.toFixed(1)})`;
@@ -503,16 +616,12 @@
             const h2 = parseFloat(document.getElementById("pozH2").value) || null;
             const sl = parseFloat(document.getElementById("pozStop").value);
             const izYuzde = parseFloat(document.getElementById("pozIzYuzde").value) || 3.0;
-
-            if (isNaN(alis) || alis <= 0 || isNaN(h1) || isNaN(sl)) {
-                alert("Lütfen geçerli fiyat ve hedef değerleri girin.");
-                return;
-            }
+            if (isNaN(alis) || alis <= 0 || isNaN(h1) || isNaN(sl)) { alert("Geçerli fiyat ve hedef girin."); return; }
 
             try {
                 const res = await fetch(`${API_URL}/pozisyon-ekle`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
+                    headers: profilBasliklari({ "Content-Type": "application/json" }),
                     body: JSON.stringify({
                         sembol: seciliPozTaslak.sembol,
                         piyasa: seciliPozTaslak.piyasa,
@@ -521,7 +630,8 @@
                         hedef_2: h2,
                         stop_loss: sl,
                         iz_suren_yuzde: izYuzde,
-                        yatirim_tutari: tutar
+                        yatirim_tutari: tutar,
+                        profil: aktifProfil
                     })
                 });
                 const data = await res.json();
@@ -542,7 +652,6 @@
                     ? "mod-btn flex-1 sm:flex-none bg-blue-600 text-white px-4 py-2.5 rounded-xl text-sm font-semibold transition"
                     : "mod-btn flex-1 sm:flex-none text-slate-300 hover:bg-slate-800 px-4 py-2.5 rounded-xl text-sm font-semibold transition";
             });
-
             document.getElementById("takipKontroller").classList.toggle("hidden", mod !== "TAKIP");
             document.getElementById("firsatKontroller").classList.toggle("hidden", mod !== "FIRSAT");
             document.getElementById("portfoyOzet").classList.toggle("hidden", mod !== "POZISYON");
@@ -573,18 +682,17 @@
             const btn = document.getElementById("yenileBtn");
             const hataKutusu = document.getElementById("hataKutusu");
             const zamanDilimi = document.getElementById("zamanDilimi").value;
-
             btn.disabled = true;
             btn.innerText = "Taranıyor...";
             hataKutusu.classList.add("hidden");
 
             try {
+                const pQ = `profil=${encodeURIComponent(aktifProfil)}`;
                 const [res, pozRes] = await Promise.all([
-                    fetch(`${API_URL}/sinyaller?zaman_dilimi=${zamanDilimi}`),
-                    fetch(`${API_URL}/pozisyonlar?zaman_dilimi=${zamanDilimi}`)
+                    fetch(`${API_URL}/sinyaller?zaman_dilimi=${zamanDilimi}&${pQ}`),
+                    fetch(`${API_URL}/pozisyonlar?zaman_dilimi=${zamanDilimi}&${pQ}`)
                 ]);
                 if (!res.ok) throw new Error("Sunucudan yanıt alınamadı.");
-
                 const data = await res.json();
                 takipVerileri = data.veriler || [];
 
@@ -593,12 +701,9 @@
                     pozisyonVerileri = pozData.veriler || [];
                     document.getElementById("pozSayisi").textContent = pozisyonVerileri.length;
                 }
-
                 yeniGucluSinyalleriKontrolEt(takipVerileri);
-
                 const simdi = new Date().toLocaleTimeString("tr-TR");
                 document.getElementById("sonGuncelleme").innerText = `Son tarama: ${simdi} • Otomatik yenileme açık (60 sn)`;
-
                 ekraniCiz();
             } catch (err) {
                 hataKutusu.innerHTML = `<strong>Bağlantı Hatası:</strong> Sinyal motoruna (${API_URL}) erişilemedi. (${err.message})`;
@@ -614,7 +719,6 @@
             const hataKutusu = document.getElementById("hataKutusu");
             const alan = document.getElementById("kartAlani");
             const zamanDilimi = document.getElementById("zamanDilimi").value;
-
             btn.disabled = true;
             btn.innerText = "Piyasa Taranıyor...";
             hataKutusu.classList.add("hidden");
@@ -641,13 +745,12 @@
             const btn = document.getElementById("yenileBtn");
             const hataKutusu = document.getElementById("hataKutusu");
             const zamanDilimi = document.getElementById("zamanDilimi").value;
-
             btn.disabled = true;
             btn.innerText = "Güncelleniyor...";
             hataKutusu.classList.add("hidden");
 
             try {
-                const res = await fetch(`${API_URL}/pozisyonlar?zaman_dilimi=${zamanDilimi}`);
+                const res = await fetch(`${API_URL}/pozisyonlar?zaman_dilimi=${zamanDilimi}&profil=${encodeURIComponent(aktifProfil)}`);
                 if (!res.ok) throw new Error("Pozisyonlar alınamadı.");
                 const data = await res.json();
                 pozisyonVerileri = data.veriler || [];
@@ -684,16 +787,16 @@
         }
 
         async function sembolEkle() {
+            pinGerekirseIste(aktifProfil);
             const input = document.getElementById("yeniSembol");
             const piyasa = document.getElementById("yeniPiyasa").value;
             const sembol = input.value.trim();
             if (!sembol) return;
-
             try {
                 const res = await fetch(`${API_URL}/sembol-ekle`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ sembol, piyasa })
+                    headers: profilBasliklari({ "Content-Type": "application/json" }),
+                    body: JSON.stringify({ sembol, piyasa, profil: aktifProfil })
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.detail || "Eklenemedi");
@@ -706,11 +809,14 @@
 
         async function sembolSil(sembol, piyasa, event) {
             if (event) event.stopPropagation();
+            pinGerekirseIste(aktifProfil);
             if (!confirm(`${sembol} takip listesinden silinsin mi?`)) return;
             try {
-                await fetch(`${API_URL}/sembol-sil?sembol=${encodeURIComponent(sembol)}&piyasa=${encodeURIComponent(piyasa)}`, {
-                    method: "DELETE"
+                const res = await fetch(`${API_URL}/sembol-sil?sembol=${encodeURIComponent(sembol)}&piyasa=${encodeURIComponent(piyasa)}&profil=${encodeURIComponent(aktifProfil)}`, {
+                    method: "DELETE",
+                    headers: profilBasliklari()
                 });
+                if (!res.ok) { const d = await res.json(); throw new Error(d.detail); }
                 verileriCek();
             } catch (err) {
                 alert("Silinirken hata oluştu: " + err.message);
@@ -719,9 +825,14 @@
 
         async function pozisyonKapat(sembol, event) {
             if (event) event.stopPropagation();
+            pinGerekirseIste(aktifProfil);
             if (!confirm(`${sembol} pozisyonu kapatılıp listeden çıkarılsın mı?`)) return;
             try {
-                await fetch(`${API_URL}/pozisyon-sil?sembol=${encodeURIComponent(sembol)}`, { method: "DELETE" });
+                const res = await fetch(`${API_URL}/pozisyon-sil?sembol=${encodeURIComponent(sembol)}&profil=${encodeURIComponent(aktifProfil)}`, {
+                    method: "DELETE",
+                    headers: profilBasliklari()
+                });
+                if (!res.ok) { const d = await res.json(); throw new Error(d.detail); }
                 pozisyonlariCek();
             } catch (err) {
                 alert("Hata: " + err.message);
@@ -745,7 +856,6 @@
             const baslik = document.getElementById("grafikBaslik");
             const kapsayici = document.getElementById("tradingviewKapsayici");
             const zamanDilimi = document.getElementById("zamanDilimi").value;
-
             baslik.textContent = `${sembol} (${piyasa})`;
             kapsayici.innerHTML = '<div id="tv_chart_container" class="w-full h-full"></div>';
             modal.classList.remove("hidden");
@@ -775,10 +885,7 @@
         }
 
         document.addEventListener("keydown", (e) => {
-            if (e.key === "Escape") {
-                grafikKapat();
-                pozModalKapat();
-            }
+            if (e.key === "Escape") { grafikKapat(); pozModalKapat(); profilModalKapat(); }
         });
 
         function filtrele(tip) {
@@ -809,15 +916,8 @@
         function ozetKutusuCiz(kaynak) {
             const kutu = document.getElementById("ozetKutusu");
             const icerik = document.getElementById("ozetIcerik");
-            const adaylar = kaynak
-                .filter(x => !x.hata && x.skor >= 65 && !x.sinyal.includes("SAT"))
-                .sort((a, b) => b.skor - a.skor)
-                .slice(0, 3);
-
-            if (adaylar.length === 0) {
-                kutu.classList.add("hidden");
-                return;
-            }
+            const adaylar = kaynak.filter(x => !x.hata && x.skor >= 65 && !x.sinyal.includes("SAT")).sort((a, b) => b.skor - a.skor).slice(0, 3);
+            if (adaylar.length === 0) { kutu.classList.add("hidden"); return; }
             kutu.classList.remove("hidden");
             icerik.innerHTML = adaylar.map(item => {
                 const para = item.sembol.endsWith(".IS") ? "₺" : "$";
@@ -854,6 +954,13 @@
             if (item.uyumsuzluk === "NEGATİF") rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">⚡ Negatif Uyumsuzluk</span>`);
             if (item.dusen_bicak) rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠️ Düşen Bıçak</span>`);
             else if (item.ust_trend === "YUKARI") rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">↗ MTF Onaylı</span>`);
+            if (item.supertrend_yon === "AL") rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">📈 ST AL${item.supertrend_donus ? " (Yeni)" : ""}</span>`);
+            else if (item.supertrend_yon === "SAT") rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">📉 ST SAT</span>`);
+            if (item.adx) rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">${item.piyasa_rejimi} (ADX ${item.adx})</span>`);
+            if (item.mum_formasyon) {
+                const mumBoga = item.mum_formasyon.includes("BOĞA") || item.mum_formasyon.includes("ÇEKİÇ");
+                rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded ${mumBoga ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-rose-500/20 text-rose-300 border-rose-500/40"} border">🕯️ ${item.mum_formasyon}</span>`);
+            }
             if (item.risk_odul) rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">R/R 1:${item.risk_odul}</span>`);
 
             const bt = item.backtest || {};
@@ -878,8 +985,7 @@
                         <span class="text-slate-400 block text-[10px]">Stop (ATR)</span>
                         <span class="text-rose-400 font-bold">${item.stop_loss} ${paraBirimi}</span>
                     </div>
-                </div>
-            ` : "";
+                </div>` : "";
 
             return `
                 <div onclick="grafikAc('${item.sembol}', '${item.piyasa}')" class="bg-slate-900 border ${stil.kenar} rounded-2xl p-5 flex flex-col justify-between shadow-lg hover:border-slate-500 transition relative cursor-pointer">
@@ -899,9 +1005,7 @@
                         </div>
 
                         <div class="flex items-baseline justify-between mb-2">
-                            <div class="text-2xl font-extrabold text-white">
-                                ${item.fiyat} <span class="text-sm font-normal text-slate-400">${paraBirimi}</span>
-                            </div>
+                            <div class="text-2xl font-extrabold text-white">${item.fiyat} <span class="text-sm font-normal text-slate-400">${paraBirimi}</span></div>
                             ${item.potansiyel_yuzde ? `<span class="text-xs font-semibold text-emerald-400">Hedef: +%${item.potansiyel_yuzde}</span>` : ""}
                         </div>
 
@@ -918,6 +1022,7 @@
                         </div>
 
                         <ul class="text-[11px] text-slate-400 space-y-0.5">${nedenler}</ul>
+                        ${(item.destek || item.direnc) ? `<div class="mt-2 flex justify-between text-[11px] text-slate-400 bg-slate-950/50 px-2.5 py-1 rounded-lg border border-slate-800/80"><span>🧱 Destek: <strong class="text-slate-200">${item.destek ?? "-"}</strong></span><span>Direnç: <strong class="text-slate-200">${item.direnc ?? "-"}</strong></span></div>` : ""}
                         ${backtestHtml}
                     </div>
 
@@ -940,28 +1045,17 @@
         function portfoyOzetiniCiz() {
             const ozetEl = document.getElementById("portfoyOzet");
             let tlYatirim = 0, tlKar = 0, usdYatirim = 0, usdKar = 0;
-
             pozisyonVerileri.forEach(p => {
                 if (!p.yatirim_tutari) return;
-                if (p.sembol.endsWith(".IS")) {
-                    tlYatirim += Number(p.yatirim_tutari);
-                    tlKar += Number(p.kar_tutari || 0);
-                } else {
-                    usdYatirim += Number(p.yatirim_tutari);
-                    usdKar += Number(p.kar_tutari || 0);
-                }
+                if (p.sembol.endsWith(".IS")) { tlYatirim += Number(p.yatirim_tutari); tlKar += Number(p.kar_tutari || 0); }
+                else { usdYatirim += Number(p.yatirim_tutari); usdKar += Number(p.kar_tutari || 0); }
             });
-
-            if (tlYatirim === 0 && usdYatirim === 0) {
-                ozetEl.classList.add("hidden");
-                return;
-            }
+            if (tlYatirim === 0 && usdYatirim === 0) { ozetEl.classList.add("hidden"); return; }
             ozetEl.classList.remove("hidden");
 
             const kartlar = [];
             if (tlYatirim > 0) {
-                const y = (tlKar / tlYatirim) * 100;
-                const r = tlKar >= 0 ? "text-emerald-400" : "text-rose-400";
+                const y = (tlKar / tlYatirim) * 100, r = tlKar >= 0 ? "text-emerald-400" : "text-rose-400";
                 kartlar.push(`
                     <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex justify-between items-center">
                         <div>
@@ -976,8 +1070,7 @@
                     </div>`);
             }
             if (usdYatirim > 0) {
-                const y = (usdKar / usdYatirim) * 100;
-                const r = usdKar >= 0 ? "text-emerald-400" : "text-rose-400";
+                const y = (usdKar / usdYatirim) * 100, r = usdKar >= 0 ? "text-emerald-400" : "text-rose-400";
                 kartlar.push(`
                     <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex justify-between items-center">
                         <div>
@@ -998,12 +1091,10 @@
             const alan = document.getElementById("kartAlani");
             document.getElementById("ozetKutusu").classList.add("hidden");
             portfoyOzetiniCiz();
-
             if (pozisyonVerileri.length === 0) {
-                alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Henüz takibe aldığınız bir alım yok. Bir fırsat kartındaki <strong>"🎯 Aldım"</strong> butonuna basarak bütçenize göre kâr/risk ve iz süren stop alarmı kurabilirsiniz.</div>`;
+                alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Bu profilde henüz açık alım yok. Bir fırsat kartındaki <strong>"🎯 Aldım"</strong> butonuna basarak bütçenize göre kâr/risk ve iz süren stop alarmı kurabilirsiniz.</div>`;
                 return;
             }
-
             alan.innerHTML = pozisyonVerileri.map(poz => {
                 const para = poz.sembol.endsWith(".IS") ? "₺" : "$";
                 const kar = poz.kar_yuzde !== null ? poz.kar_yuzde : 0;
@@ -1016,7 +1107,6 @@
                     : (poz.durum.includes("STOP") || poz.durum.includes("SAT")
                         ? "bg-rose-500/20 text-rose-300 border-rose-500/50"
                         : "bg-blue-500/20 text-blue-300 border-blue-500/40");
-
                 return `
                     <div onclick="grafikAc('${poz.sembol}', '${poz.piyasa}')" class="bg-slate-900 border border-slate-700 rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:border-slate-500 transition">
                         <div>
@@ -1027,34 +1117,21 @@
                                 </div>
                                 <button onclick="pozisyonKapat('${poz.sembol}', event)" class="text-slate-500 hover:text-rose-400 text-lg leading-none" title="Pozisyonu Kapat">&times;</button>
                             </div>
-
                             <div class="flex items-baseline justify-between mb-1">
                                 <div class="text-2xl font-extrabold text-white">${poz.guncel_fiyat ?? "-"} <span class="text-sm font-normal text-slate-400">${para}</span></div>
                                 <div class="text-base font-bold ${karRenk}">${kar >= 0 ? "+" : ""}%${kar}</div>
                             </div>
                             ${tutarSatiri}
-
                             <div class="mt-2.5 text-xs font-bold px-2.5 py-1.5 rounded-lg border text-center mb-3 ${durumRozet}">${poz.durum}</div>
-
                             <div class="mb-3 px-2.5 py-2 rounded-lg bg-slate-800/70 border border-slate-700/70 flex justify-between text-[11px]">
                                 <span class="text-slate-400">Zirve: <strong class="text-white">${poz.en_yuksek_fiyat} ${para}</strong></span>
                                 <span class="text-amber-300">İz Süren (-%${poz.iz_suren_yuzde}): <strong>${poz.iz_suren_stop} ${para}</strong></span>
                             </div>
                         </div>
-
                         <div class="pt-3 border-t border-slate-800 grid grid-cols-3 gap-1.5 text-xs">
-                            <div class="bg-emerald-950/40 p-2 rounded-lg border border-emerald-900/50">
-                                <span class="text-slate-400 block text-[10px]">1. Hedef</span>
-                                <span class="text-emerald-400 font-bold">${poz.hedef_1} ${para}</span>
-                            </div>
-                            <div class="bg-blue-950/40 p-2 rounded-lg border border-blue-900/50">
-                                <span class="text-slate-400 block text-[10px]">2. Hedef</span>
-                                <span class="text-blue-300 font-bold">${poz.hedef_2 || "-"} ${para}</span>
-                            </div>
-                            <div class="bg-rose-950/40 p-2 rounded-lg border border-rose-900/50">
-                                <span class="text-slate-400 block text-[10px]">Stop-Loss</span>
-                                <span class="text-rose-400 font-bold">${poz.stop_loss} ${para}</span>
-                            </div>
+                            <div class="bg-emerald-950/40 p-2 rounded-lg border border-emerald-900/50"><span class="text-slate-400 block text-[10px]">1. Hedef</span><span class="text-emerald-400 font-bold">${poz.hedef_1} ${para}</span></div>
+                            <div class="bg-blue-950/40 p-2 rounded-lg border border-blue-900/50"><span class="text-slate-400 block text-[10px]">2. Hedef</span><span class="text-blue-300 font-bold">${poz.hedef_2 || "-"} ${para}</span></div>
+                            <div class="bg-rose-950/40 p-2 rounded-lg border border-rose-900/50"><span class="text-slate-400 block text-[10px]">Stop-Loss</span><span class="text-rose-400 font-bold">${poz.stop_loss} ${para}</span></div>
                         </div>
                     </div>`;
             }).join("");
@@ -1064,70 +1141,30 @@
             const alan = document.getElementById("kartAlani");
             const ozetEl = document.getElementById("gecmisOzet");
             document.getElementById("ozetKutusu").classList.add("hidden");
-
-            const oz = gecmisVerisi.ozet || {};
-            const veriler = gecmisVerisi.veriler || [];
+            const oz = gecmisVerisi.ozet || {}, veriler = gecmisVerisi.veriler || [];
 
             ozetEl.innerHTML = `
-                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                    <div class="text-xs text-slate-400">Toplam Kayıtlı Sinyal</div>
-                    <div class="text-2xl font-bold text-white mt-1">${oz.toplam || 0}</div>
-                </div>
-                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                    <div class="text-xs text-slate-400">Başarı Oranı</div>
-                    <div class="text-2xl font-bold text-emerald-400 mt-1">${oz.basari_orani !== null && oz.basari_orani !== undefined ? "%" + oz.basari_orani : "-"}</div>
-                </div>
-                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                    <div class="text-xs text-slate-400">Ortalama Getiri</div>
-                    <div class="text-2xl font-bold ${(oz.ort_getiri || 0) >= 0 ? "text-emerald-400" : "text-rose-400"} mt-1">${oz.ort_getiri !== null && oz.ort_getiri !== undefined ? (oz.ort_getiri >= 0 ? "+" : "") + "%" + oz.ort_getiri : "-"}</div>
-                </div>
-                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
-                    <div class="text-xs text-slate-400">Açık / Bekleyen</div>
-                    <div class="text-2xl font-bold text-blue-300 mt-1">${oz.acik || 0}</div>
-                </div>`;
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Toplam Kayıtlı Sinyal</div><div class="text-2xl font-bold text-white mt-1">${oz.toplam || 0}</div></div>
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Başarı Oranı</div><div class="text-2xl font-bold text-emerald-400 mt-1">${oz.basari_orani !== null && oz.basari_orani !== undefined ? "%" + oz.basari_orani : "-"}</div></div>
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Ortalama Getiri</div><div class="text-2xl font-bold ${(oz.ort_getiri || 0) >= 0 ? "text-emerald-400" : "text-rose-400"} mt-1">${oz.ort_getiri !== null && oz.ort_getiri !== undefined ? (oz.ort_getiri >= 0 ? "+" : "") + "%" + oz.ort_getiri : "-"}</div></div>
+                <div class="bg-slate-900 border border-slate-800 rounded-xl p-4"><div class="text-xs text-slate-400">Açık / Bekleyen</div><div class="text-2xl font-bold text-blue-300 mt-1">${oz.acik || 0}</div></div>`;
 
             if (veriler.length === 0) {
-                alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Henüz veritabanına kaydedilmiş güçlü sinyal yok. Sistem <strong>GÜÇLÜ AL (DİP)</strong> veya <strong>GÜÇLÜ SAT (TEPE)</strong> yakaladığında buraya otomatik işlenir ve hedefe ulaşıp ulaşmadığı canlı takip edilir.</div>`;
+                alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Henüz veritabanına kaydedilmiş güçlü sinyal yok.</div>`;
                 return;
             }
-
             alan.innerHTML = `
                 <div class="col-span-full overflow-x-auto bg-slate-900 border border-slate-800 rounded-2xl">
                     <table class="w-full text-left text-xs">
                         <thead class="bg-slate-950/60 text-slate-400 uppercase border-b border-slate-800">
-                            <tr>
-                                <th class="px-4 py-3">Sembol</th>
-                                <th class="px-4 py-3">Sinyal</th>
-                                <th class="px-4 py-3">Skor</th>
-                                <th class="px-4 py-3">Giriş</th>
-                                <th class="px-4 py-3">Hedef / Stop</th>
-                                <th class="px-4 py-3">Durum</th>
-                                <th class="px-4 py-3">Getiri</th>
-                                <th class="px-4 py-3">Tarih</th>
-                            </tr>
+                            <tr><th class="px-4 py-3">Sembol</th><th class="px-4 py-3">Sinyal</th><th class="px-4 py-3">Skor</th><th class="px-4 py-3">Giriş</th><th class="px-4 py-3">Hedef / Stop</th><th class="px-4 py-3">Durum</th><th class="px-4 py-3">Getiri</th><th class="px-4 py-3">Tarih</th></tr>
                         </thead>
                         <tbody class="divide-y divide-slate-800/70">
                             ${veriler.map(s => {
                                 const para = s.sembol.endsWith(".IS") ? "₺" : "$";
-                                const durumRenk = s.durum.includes("TUTTU")
-                                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                                    : (s.durum === "ACIK"
-                                        ? "bg-blue-500/15 text-blue-300 border-blue-500/30"
-                                        : "bg-rose-500/20 text-rose-300 border-rose-500/40");
-                                const getiriTxt = s.getiri_yuzde !== null && s.getiri_yuzde !== undefined
-                                    ? `<span class="font-bold ${s.getiri_yuzde >= 0 ? "text-emerald-400" : "text-rose-400"}">${s.getiri_yuzde >= 0 ? "+" : ""}%${s.getiri_yuzde}</span>`
-                                    : "-";
-                                return `
-                                    <tr onclick="grafikAc('${s.sembol}', '${s.piyasa}')" class="hover:bg-slate-800/50 cursor-pointer transition">
-                                        <td class="px-4 py-3 font-bold text-white">${s.sembol}</td>
-                                        <td class="px-4 py-3">${s.sinyal}</td>
-                                        <td class="px-4 py-3 font-semibold">${s.skor ?? "-"}</td>
-                                        <td class="px-4 py-3">${s.giris_fiyati} ${para}</td>
-                                        <td class="px-4 py-3 text-slate-300">${s.hedef_1 ?? "-"} / ${s.stop_loss ?? "-"}</td>
-                                        <td class="px-4 py-3"><span class="px-2 py-0.5 rounded border font-semibold ${durumRenk}">${s.durum}</span></td>
-                                        <td class="px-4 py-3">${getiriTxt}</td>
-                                        <td class="px-4 py-3 text-slate-400">${s.zaman}</td>
-                                    </tr>`;
+                                const durumRenk = s.durum.includes("TUTTU") ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : (s.durum === "ACIK" ? "bg-blue-500/15 text-blue-300 border-blue-500/30" : "bg-rose-500/20 text-rose-300 border-rose-500/40");
+                                const getiriTxt = s.getiri_yuzde !== null && s.getiri_yuzde !== undefined ? `<span class="font-bold ${s.getiri_yuzde >= 0 ? "text-emerald-400" : "text-rose-400"}">${s.getiri_yuzde >= 0 ? "+" : ""}%${s.getiri_yuzde}</span>` : "-";
+                                return `<tr onclick="grafikAc('${s.sembol}', '${s.piyasa}')" class="hover:bg-slate-800/50 cursor-pointer transition"><td class="px-4 py-3 font-bold text-white">${s.sembol}</td><td class="px-4 py-3">${s.sinyal}</td><td class="px-4 py-3 font-semibold">${s.skor ?? "-"}</td><td class="px-4 py-3">${s.giris_fiyati} ${para}</td><td class="px-4 py-3 text-slate-300">${s.hedef_1 ?? "-"} / ${s.stop_loss ?? "-"}</td><td class="px-4 py-3"><span class="px-2 py-0.5 rounded border font-semibold ${durumRenk}">${s.durum}</span></td><td class="px-4 py-3">${getiriTxt}</td><td class="px-4 py-3 text-slate-400">${s.zaman}</td></tr>`;
                             }).join("")}
                         </tbody>
                     </table>
@@ -1135,15 +1172,8 @@
         }
 
         function ekraniCiz() {
-            if (aktifMod === "POZISYON") {
-                pozisyonKartlariCiz();
-                return;
-            }
-            if (aktifMod === "GECMIS") {
-                gecmisTablosuCiz();
-                return;
-            }
-
+            if (aktifMod === "POZISYON") { pozisyonKartlariCiz(); return; }
+            if (aktifMod === "GECMIS") { gecmisTablosuCiz(); return; }
             const alan = document.getElementById("kartAlani");
             const kaynak = aktifMod === "FIRSAT" ? firsatVerileri : takipVerileri;
             ozetKutusuCiz(kaynak);
@@ -1158,31 +1188,27 @@
 
             if (aktifMod === "FIRSAT") {
                 const arama = (document.getElementById("firsatArama").value || "").trim().toUpperCase();
-                if (arama) {
-                    suzulmus = suzulmus.filter(item => item.sembol.toUpperCase().includes(arama));
-                }
+                if (arama) suzulmus = suzulmus.filter(item => item.sembol.toUpperCase().includes(arama));
                 const siralama = document.getElementById("firsatSiralama").value;
-                if (siralama === "RSI") {
-                    suzulmus.sort((a, b) => (a.rsi ?? 999) - (b.rsi ?? 999));
-                } else if (siralama === "POTANSIYEL") {
-                    suzulmus.sort((a, b) => (b.potansiyel_yuzde ?? -999) - (a.potansiyel_yuzde ?? -999));
-                } else {
-                    suzulmus.sort((a, b) => (b.skor ?? 0) - (a.skor ?? 0));
-                }
+                if (siralama === "RSI") suzulmus.sort((a, b) => (a.rsi ?? 999) - (b.rsi ?? 999));
+                else if (siralama === "POTANSIYEL") suzulmus.sort((a, b) => (b.potansiyel_yuzde ?? -999) - (a.potansiyel_yuzde ?? -999));
+                else suzulmus.sort((a, b) => (b.skor ?? 0) - (a.skor ?? 0));
             }
 
             if (suzulmus.length === 0) {
                 alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-xl border border-slate-800">Bu filtreye uygun sinyal bulunamadı.</div>`;
                 return;
             }
-
             alan.innerHTML = suzulmus.map(item => kartHtmlOlustur(item, aktifMod === "TAKIP")).join("");
         }
 
+        // Başlangıç
         sesButonunuGuncelle();
-        piyasaOzetiniCek(false);
-        alarmlariCek();
-        verileriCek();
+        profilleriYukle().then(() => {
+            piyasaOzetiniCek(false);
+            alarmlariCek();
+            verileriCek();
+        });
         setInterval(() => {
             piyasaOzetiniCek(false);
             alarmlariCek();

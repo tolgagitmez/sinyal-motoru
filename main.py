@@ -188,11 +188,11 @@ def kripto_verisi_cek(sembol: str, zaman_dilimi: str = "1h", limit: int = 180) -
     yf_period = "6mo" if yf_interval == "1d" else "2mo"
     df_yf = yf.Ticker(yf_sembol).history(period=yf_period, interval=yf_interval)
     if not df_yf.empty:
-        df_yf = df_yf.rename(columns={"High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
+        df_yf = df_yf.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
         if zaman_dilimi == "4h" and isinstance(df_yf.index, pd.DatetimeIndex):
             df_yf = (
                 df_yf.resample("4h")
-                .agg({"high": "max", "low": "min", "close": "last", "volume": "sum"})
+                .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
                 .dropna(subset=["close"])
             )
         return df_yf
@@ -207,11 +207,11 @@ def hisse_verisi_cek(sembol: str, zaman_dilimi: str = "1h") -> pd.DataFrame:
         df = ticker.history(period="3mo", interval="1h")
         if df.empty:
             return df
-        df = df.rename(columns={"High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
+        df = df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
         if isinstance(df.index, pd.DatetimeIndex):
             df = (
                 df.resample("4h")
-                .agg({"high": "max", "low": "min", "close": "last", "volume": "sum"})
+                .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
                 .dropna(subset=["close"])
             )
         return df
@@ -220,7 +220,7 @@ def hisse_verisi_cek(sembol: str, zaman_dilimi: str = "1h") -> pd.DataFrame:
     df = ticker.history(period=period, interval=zaman_dilimi)
     if df.empty:
         return df
-    return df.rename(columns={"High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
+    return df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
 
 
 # --- ÇİFT MODLU VERİTABANI KATMANI (SUPABASE POSTGRESQL + YEREL SQLITE) ---
@@ -808,6 +808,127 @@ def mini_backtest_hesapla(df: pd.DataFrame) -> dict:
     }
 
 
+def adx_ve_supertrend_hesapla(df: pd.DataFrame) -> dict:
+    """ADX (14) ile piyasa rejimini (TREND/YATAY) ve SuperTrend (10, 3) yönünü hesaplar."""
+    high = df["high"] if "high" in df.columns else df["close"]
+    low = df["low"] if "low" in df.columns else df["close"]
+    close = df["close"]
+
+    # ADX (14)
+    up_move = high.diff()
+    down_move = -low.diff()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+
+    atr = df["atr"].replace(0, float("nan"))
+    plus_di = 100 * (plus_dm.ewm(alpha=1 / 14, adjust=False).mean() / atr)
+    minus_di = 100 * (minus_dm.ewm(alpha=1 / 14, adjust=False).mean() / atr)
+    dx = (100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, float("nan"))).fillna(0.0)
+    adx_serisi = dx.ewm(alpha=1 / 14, adjust=False).mean()
+    adx = round(float(adx_serisi.iloc[-1]), 1) if not pd.isna(adx_serisi.iloc[-1]) else 20.0
+
+    # SuperTrend (10, 3)
+    hl2 = (high + low) / 2.0
+    atr10 = df["atr"].fillna(close * 0.02)
+    upper_basic = hl2 + 3.0 * atr10
+    lower_basic = hl2 - 3.0 * atr10
+
+    n = len(df)
+    upper = upper_basic.to_list()
+    lower = lower_basic.to_list()
+    closes = close.to_list()
+    yonler = [1] * n  # 1 = AL, -1 = SAT
+
+    for i in range(1, n):
+        if upper[i] < upper[i - 1] or closes[i - 1] > upper[i - 1]:
+            pass
+        else:
+            upper[i] = upper[i - 1]
+
+        if lower[i] > lower[i - 1] or closes[i - 1] < lower[i - 1]:
+            pass
+        else:
+            lower[i] = lower[i - 1]
+
+        if yonler[i - 1] == 1:
+            yonler[i] = -1 if closes[i] < lower[i] else 1
+        else:
+            yonler[i] = 1 if closes[i] > upper[i] else -1
+
+    supertrend_yon = "AL" if yonler[-1] == 1 else "SAT"
+    yeni_donus = (len(yonler) >= 3) and (yonler[-1] != yonler[-2] or yonler[-1] != yonler[-3])
+
+    return {
+        "adx": adx,
+        "rejim": "TREND" if adx >= 25 else "YATAY",
+        "supertrend_yon": supertrend_yon,
+        "supertrend_donus": yeni_donus,
+    }
+
+
+def destek_direnc_bul(df: pd.DataFrame, ham_fiyat: float, basamak: int) -> dict:
+    """Son 80 mumdaki yerel dip/tepe (pivot) noktalarından en yakın destek ve direnci bulur."""
+    pencere = df.tail(80)
+    highs = (pencere["high"] if "high" in pencere.columns else pencere["close"]).to_list()
+    lows = (pencere["low"] if "low" in pencere.columns else pencere["close"]).to_list()
+
+    destekler, direncler = [], []
+    for i in range(3, len(lows) - 3):
+        if lows[i] == min(lows[i - 3 : i + 4]) and lows[i] <= ham_fiyat * 1.005:
+            destekler.append(float(lows[i]))
+        if highs[i] == max(highs[i - 3 : i + 4]) and highs[i] >= ham_fiyat * 0.995:
+            direncler.append(float(highs[i]))
+
+    en_yakin_destek = round(max(destekler), basamak) if destekler else None
+    en_yakin_direnc = round(min(direncler), basamak) if direncler else None
+    destege_yakin = bool(en_yakin_destek and ((ham_fiyat - en_yakin_destek) / ham_fiyat) <= 0.025)
+    dirence_yakin = bool(en_yakin_direnc and ((en_yakin_direnc - ham_fiyat) / ham_fiyat) <= 0.02)
+
+    return {
+        "destek": en_yakin_destek,
+        "direnc": en_yakin_direnc,
+        "destege_yakin": destege_yakin,
+        "dirence_yakin": dirence_yakin,
+    }
+
+
+def mum_formasyonu_bul(df: pd.DataFrame, rsi: float) -> str | None:
+    """Son 2 mumda Çekiç, Yutan Boğa, Kayan Yıldız veya Yutan Ayı formasyonu arar."""
+    if len(df) < 3 or "open" not in df.columns:
+        return None
+    onceki = df.iloc[-2]
+    son = df.iloc[-1]
+
+    o1, c1 = float(onceki["open"]), float(onceki["close"])
+    o2, c2 = float(son["open"]), float(son["close"])
+    h2 = float(son["high"]) if "high" in df.columns else max(o2, c2)
+    l2 = float(son["low"]) if "low" in df.columns else min(o2, c2)
+
+    govde = abs(c2 - o2)
+    toplam_aralik = h2 - l2
+    if toplam_aralik <= 0:
+        return None
+
+    ust_fitil = h2 - max(o2, c2)
+    alt_fitil = min(o2, c2) - l2
+    min_govde = max(govde, toplam_aralik * 0.1)
+
+    # Yutan Boğa (Bullish Engulfing)
+    if c1 < o1 and c2 > o2 and o2 <= c1 * 1.002 and c2 >= o1 * 0.998 and rsi <= 52:
+        return "YUTAN BOĞA"
+    # Çekiç (Hammer)
+    if alt_fitil >= 2.0 * min_govde and ust_fitil <= 0.7 * min_govde and rsi <= 48:
+        return "ÇEKİÇ (DİP)"
+    # Yutan Ayı (Bearish Engulfing)
+    if c1 > o1 and c2 < o2 and o2 >= c1 * 0.998 and c2 <= o1 * 1.002 and rsi >= 55:
+        return "YUTAN AYI"
+    # Kayan Yıldız (Shooting Star)
+    if ust_fitil >= 2.0 * min_govde and alt_fitil <= 0.7 * min_govde and rsi >= 58:
+        return "KAYAN YILDIZ"
+
+    return None
+
+
 def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
     if df is None or len(df) < 20:
         raise ValueError("İndikatör hesaplamak için yeterli mum verisi yok (en az 20 mum gerekli).")
@@ -829,6 +950,9 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
     uyumsuzluk = uyumsuzluk_tespit_et(df)
     mtf = ust_zaman_dilimi_analizi(df)
     backtest = mini_backtest_hesapla(df)
+    trend_motor = adx_ve_supertrend_hesapla(df)
+    sr = destek_direnc_bul(df, ham_fiyat, basamak)
+    mum_formasyon = mum_formasyonu_bul(df, rsi)
 
     skor, nedenler = 50, []
     if rsi <= 30:
@@ -882,9 +1006,41 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
         skor -= 5
         nedenler.append(f"Yüksek hacimli tepe ({vol_ratio:.1f}x)")
 
+    # Destek / Direnç katkısı
+    if sr["destege_yakin"] and rsi <= 50:
+        skor += 10
+        nedenler.append(f"Güçlü destek bölgesinde ({sr['destek']})")
+    elif sr["dirence_yakin"] and rsi >= 55:
+        skor -= 8
+        nedenler.append(f"Direnç seviyesine yakın ({sr['direnc']})")
+
+    # ADX + SuperTrend rejime uyarlanan katkı
+    if trend_motor["supertrend_yon"] == "AL" and trend_motor["supertrend_donus"]:
+        skor += 12
+        nedenler.append(f"SuperTrend AL dönüşü (ADX {trend_motor['adx']})")
+    elif trend_motor["supertrend_yon"] == "AL" and trend_motor["rejim"] == "TREND":
+        skor += 6
+        nedenler.append(f"Güçlü yükseliş trendi (SuperTrend AL, ADX {trend_motor['adx']})")
+    elif trend_motor["supertrend_yon"] == "SAT" and trend_motor["adx"] >= 30:
+        skor -= 8
+        nedenler.append(f"Güçlü düşüş trendi baskısı (SuperTrend SAT, ADX {trend_motor['adx']})")
+
+    # Mum formasyonu (Price Action) onayı
+    if mum_formasyon in ("YUTAN BOĞA", "ÇEKİÇ (DİP)"):
+        skor += 10
+        nedenler.append(f"Mum onayı: {mum_formasyon}")
+    elif mum_formasyon in ("YUTAN AYI", "KAYAN YILDIZ"):
+        skor -= 10
+        nedenler.append(f"Tepe mum uyarısı: {mum_formasyon}")
+
     skor = max(0, min(100, int(round(skor))))
     dinamik_stop = ham_fiyat - max(ham_fiyat * 0.015, min(atr * 1.5, ham_fiyat * 0.12))
+    if sr["destek"] and sr["destek"] < ham_fiyat and (ham_fiyat - sr["destek"]) / ham_fiyat <= 0.08:
+        dinamik_stop = min(dinamik_stop, sr["destek"] * 0.985)
+
     dinamik_hedef_1 = max(ham_fiyat + max(ham_fiyat * 0.025, atr * 2.0), bb_orta)
+    if sr["direnc"] and sr["direnc"] >= ham_fiyat * 1.025:
+        dinamik_hedef_1 = sr["direnc"]
     dinamik_hedef_2 = max(dinamik_hedef_1 + max(ham_fiyat * 0.02, atr * 1.5), bb_ust)
 
     if rsi <= 30 and ham_fiyat <= bb_alt * 1.01:
@@ -924,6 +1080,13 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
         "uyumsuzluk": uyumsuzluk,
         "ust_trend": mtf["trend"],
         "dusen_bicak": mtf["dusen_bicak"],
+        "adx": trend_motor["adx"],
+        "piyasa_rejimi": trend_motor["rejim"],
+        "supertrend_yon": trend_motor["supertrend_yon"],
+        "supertrend_donus": trend_motor["supertrend_donus"],
+        "destek": sr["destek"],
+        "direnc": sr["direnc"],
+        "mum_formasyon": mum_formasyon,
         "backtest": backtest,
         "hacim_orani": round(vol_ratio, 2),
         "nedenler": nedenler,
@@ -1028,6 +1191,12 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
     bt = veri.get("backtest") or {}
     if bt.get("sinyal_sayisi", 0) > 0:
         satirlar.append(f"📈 <b>Geçmiş Karne:</b> %{bt['basari_orani']} başarı ({bt['basarili']}/{bt['sinyal_sayisi']})")
+    if veri.get("supertrend_yon"):
+        satirlar.append(f"📐 <b>SuperTrend:</b> {veri['supertrend_yon']} | <b>ADX:</b> {veri.get('adx', '-')} ({veri.get('piyasa_rejimi', '-')})")
+    if veri.get("destek") or veri.get("direnc"):
+        satirlar.append(f"🧱 <b>Destek / Direnç:</b> {veri.get('destek') or '-'} / {veri.get('direnc') or '-'} {para_birimi}")
+    if veri.get("mum_formasyon"):
+        satirlar.append(f"🕯️ <b>Mum Formasyonu:</b> {veri['mum_formasyon']}")
     if veri.get("nedenler"):
         satirlar.append(f"💡 <b>Neden:</b> {', '.join(veri['nedenler'][:2])}")
     satirlar.append(f"🕒 <b>Zaman:</b> {veri['zaman']}")
