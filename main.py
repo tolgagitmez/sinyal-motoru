@@ -5,9 +5,11 @@ import asyncio
 import json
 import logging
 import os
+import sqlite3
 import time
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 import ccxt
 from dotenv import load_dotenv
@@ -29,21 +31,24 @@ logging.basicConfig(
 )
 logger = logging.getLogger("sinyal_motoru")
 
-# Telegram ve tarayıcı yapılandırması
+# Telegram, veritabanı ve tarayıcı yapılandırması
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 TELEGRAM_COOLDOWN_SANIYE = int(os.getenv("TELEGRAM_COOLDOWN_SANIYE", "3600"))
 TARAMA_ARALIGI_DAKIKA = int(os.getenv("TARAMA_ARALIGI_DAKIKA", "5"))
 TARAMA_ZAMAN_DILIMI = os.getenv("TARAMA_ZAMAN_DILIMI", "1h").strip() or "1h"
+DB_PATH = os.getenv("DB_PATH", "sinyal_motoru.db").strip() or "sinyal_motoru.db"
 
 BILDIRIM_SINYALLERI = {"GÜÇLÜ AL (DİP)", "GÜÇLÜ SAT (TEPE)"}
 
 # Spam engellemek için (sembol, olay) -> son bildirim zamanı kaydı
 telegram_gonderim_gecmisi: dict[tuple[str, str], datetime] = {}
 
-# Fırsat tarayıcısı için 2 dakikalık bellek içi önbellek
+# Bellek içi önbellekler
 FIRSAT_CACHE: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 FIRSAT_CACHE_SANIYE = 120
+PIYASA_CACHE: tuple[float, dict] | None = None
+PIYASA_CACHE_SANIYE = 300
 
 DOSYA_ADI = "semboller.json"
 POZISYON_DOSYASI = "pozisyonlar.json"
@@ -77,36 +82,331 @@ FIRSAT_EVRENI = {
 
 exchange = ccxt.binance()
 scheduler = AsyncIOScheduler()
+telegram_dinleyici_gorevi: asyncio.Task | None = None
+
+
+# --- KALICI SQLITE VERİTABANI KATMANI ---
+def db_baglan() -> sqlite3.Connection:
+    """SQLite veritabanı bağlantısı döndürür."""
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def veritabani_baslat():
+    """Tabloları oluşturur ve varsa eski JSON dosyalarındaki verileri otomatik aktarır."""
+    with db_baglan() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS semboller (
+                sembol TEXT NOT NULL,
+                piyasa TEXT NOT NULL,
+                eklenme_zamani TEXT NOT NULL,
+                PRIMARY KEY (sembol, piyasa)
+            );
+
+            CREATE TABLE IF NOT EXISTS pozisyonlar (
+                sembol TEXT PRIMARY KEY,
+                piyasa TEXT NOT NULL,
+                alis_fiyati REAL NOT NULL,
+                en_yuksek_fiyat REAL NOT NULL,
+                hedef_1 REAL NOT NULL,
+                hedef_2 REAL,
+                stop_loss REAL NOT NULL,
+                iz_suren_yuzde REAL NOT NULL DEFAULT 3.0,
+                yatirim_tutari REAL,
+                eklenme_zamani TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sinyal_gecmisi (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sembol TEXT NOT NULL,
+                piyasa TEXT NOT NULL,
+                sinyal TEXT NOT NULL,
+                skor INTEGER,
+                giris_fiyati REAL NOT NULL,
+                hedef_1 REAL,
+                stop_loss REAL,
+                rsi REAL,
+                zaman TEXT NOT NULL,
+                durum TEXT NOT NULL DEFAULT 'ACIK',
+                cikis_fiyati REAL,
+                getiri_yuzde REAL,
+                kapanis_zamani TEXT
+            );
+            """
+        )
+
+        mevcut_sembol_sayisi = conn.execute("SELECT COUNT(*) FROM semboller").fetchone()[0]
+        if mevcut_sembol_sayisi == 0:
+            kaynak = VARSAYILAN_SEMBOLLER
+            if os.path.exists(DOSYA_ADI):
+                try:
+                    with open(DOSYA_ADI, "r", encoding="utf-8") as f:
+                        kaynak = json.load(f)
+                    logger.info("Eski %s verileri SQLite veritabanına aktarıldı.", DOSYA_ADI)
+                except Exception as e:
+                    logger.warning("%s okunamadı, varsayılan semboller yüklenecek: %s", DOSYA_ADI, e)
+
+            simdi = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            for piyasa in ("Kripto", "Hisse"):
+                for sembol in kaynak.get(piyasa, []):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)",
+                        (sembol, piyasa, simdi),
+                    )
+
+        mevcut_poz_sayisi = conn.execute("SELECT COUNT(*) FROM pozisyonlar").fetchone()[0]
+        if mevcut_poz_sayisi == 0 and os.path.exists(POZISYON_DOSYASI):
+            try:
+                with open(POZISYON_DOSYASI, "r", encoding="utf-8") as f:
+                    eski_pozlar = json.load(f)
+                for p in eski_pozlar:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO pozisyonlar
+                        (sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            p["sembol"],
+                            p["piyasa"],
+                            p["alis_fiyati"],
+                            p.get("en_yuksek_fiyat", p["alis_fiyati"]),
+                            p["hedef_1"],
+                            p.get("hedef_2"),
+                            p["stop_loss"],
+                            p.get("iz_suren_yuzde", 3.0),
+                            p.get("yatirim_tutari"),
+                            p.get("eklenme_zamani", datetime.now().strftime("%Y-%m-%d %H:%M")),
+                        ),
+                    )
+                if eski_pozlar:
+                    logger.info("Eski %s verileri SQLite veritabanına aktarıldı.", POZISYON_DOSYASI)
+            except Exception as e:
+                logger.warning("%s aktarılırken hata: %s", POZISYON_DOSYASI, e)
 
 
 def sembolleri_yukle() -> dict:
-    """Takip listesini semboller.json dosyasından yükler, yoksa varsayılanı oluşturur."""
-    if not os.path.exists(DOSYA_ADI):
-        varsayilan = {k: list(v) for k, v in VARSAYILAN_SEMBOLLER.items()}
-        sembolleri_kaydet(varsayilan)
-        return varsayilan
-    with open(DOSYA_ADI, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def sembolleri_kaydet(veri: dict):
-    """Takip listesini semboller.json dosyasına kaydeder."""
-    with open(DOSYA_ADI, "w", encoding="utf-8") as f:
-        json.dump(veri, f, ensure_ascii=False, indent=2)
+    """Takip listesini SQLite veritabanından yükler."""
+    veritabani_baslat()
+    sonuc = {"Kripto": [], "Hisse": []}
+    with db_baglan() as conn:
+        for row in conn.execute("SELECT sembol, piyasa FROM semboller ORDER BY rowid ASC"):
+            if row["piyasa"] in sonuc:
+                sonuc[row["piyasa"]].append(row["sembol"])
+    return sonuc
 
 
 def pozisyonlari_yukle() -> list[dict]:
-    """Kullanıcının aldığı pozisyonları pozisyonlar.json dosyasından yükler."""
-    if not os.path.exists(POZISYON_DOSYASI):
-        return []
-    with open(POZISYON_DOSYASI, "r", encoding="utf-8") as f:
-        return json.load(f)
+    """Kullanıcının aldığı pozisyonları SQLite veritabanından yükler."""
+    veritabani_baslat()
+    with db_baglan() as conn:
+        rows = conn.execute("SELECT * FROM pozisyonlar ORDER BY eklenme_zamani DESC").fetchall()
+        return [dict(r) for r in rows]
 
 
-def pozisyonlari_kaydet(liste: list[dict]):
-    """Kullanıcının aldığı pozisyonları pozisyonlar.json dosyasına kaydeder."""
-    with open(POZISYON_DOSYASI, "w", encoding="utf-8") as f:
-        json.dump(liste, f, ensure_ascii=False, indent=2)
+def pozisyon_zirve_guncelle(sembol: str, yeni_zirve: float):
+    """Pozisyonun görülen en yüksek fiyatını SQLite'ta günceller."""
+    with db_baglan() as conn:
+        conn.execute(
+            "UPDATE pozisyonlar SET en_yuksek_fiyat = ? WHERE sembol = ?",
+            (yeni_zirve, sembol),
+        )
+
+
+def sinyal_gecmisine_kaydet(veri: dict):
+    """GÜÇLÜ AL / GÜÇLÜ SAT sinyallerini 6 saatlik tekilleştirme ile veritabanına kaydeder."""
+    if veri.get("sinyal") not in BILDIRIM_SINYALLERI:
+        return
+
+    veritabani_baslat()
+    esik = (datetime.now() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+    with db_baglan() as conn:
+        var_mi = conn.execute(
+            """
+            SELECT id FROM sinyal_gecmisi
+            WHERE sembol = ? AND sinyal = ? AND zaman >= ?
+            LIMIT 1
+            """,
+            (veri["sembol"], veri["sinyal"], esik),
+        ).fetchone()
+        if var_mi:
+            return
+
+        conn.execute(
+            """
+            INSERT INTO sinyal_gecmisi
+            (sembol, piyasa, sinyal, skor, giris_fiyati, hedef_1, stop_loss, rsi, zaman, durum)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACIK')
+            """,
+            (
+                veri["sembol"],
+                veri["piyasa"],
+                veri["sinyal"],
+                veri.get("skor"),
+                veri["fiyat"],
+                veri.get("hedef_fiyat"),
+                veri.get("stop_loss"),
+                veri.get("rsi"),
+                veri.get("zaman", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            ),
+        )
+
+
+def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
+    """Veritabanındaki ACIK sinyalleri güncel fiyatlarla karşılaştırıp hedef/stop durumunu günceller."""
+    if not fiyat_haritasi:
+        return
+    veritabani_baslat()
+    simdi = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    with db_baglan() as conn:
+        aciklar = conn.execute("SELECT * FROM sinyal_gecmisi WHERE durum = 'ACIK'").fetchall()
+        for row in aciklar:
+            guncel = fiyat_haritasi.get(row["sembol"])
+            if guncel is None or row["giris_fiyati"] <= 0:
+                continue
+
+            giris = float(row["giris_fiyati"])
+            degisim = round(((guncel - giris) / giris) * 100, 2)
+            yeni_durum = None
+
+            if "AL" in row["sinyal"]:
+                if row["hedef_1"] and guncel >= float(row["hedef_1"]):
+                    yeni_durum = "HEDEF TUTTU"
+                elif row["stop_loss"] and guncel <= float(row["stop_loss"]):
+                    yeni_durum = "STOP OLDU"
+            elif "SAT" in row["sinyal"]:
+                if degisim <= -3.0:
+                    yeni_durum = "DÜŞÜŞ TUTTU"
+                    degisim = abs(degisim)
+                elif degisim >= 4.0:
+                    yeni_durum = "TERSTE KALDI"
+                    degisim = -abs(degisim)
+
+            if yeni_durum:
+                conn.execute(
+                    """
+                    UPDATE sinyal_gecmisi
+                    SET durum = ?, cikis_fiyati = ?, getiri_yuzde = ?, kapanis_zamani = ?
+                    WHERE id = ?
+                    """,
+                    (yeni_durum, guncel, degisim, simdi, row["id"]),
+                )
+
+
+def sinyal_gecmisi_ozeti(limit: int = 50) -> dict:
+    """Kayıtlı sinyal geçmişini ve genel performans özetini döndürür."""
+    veritabani_baslat()
+    with db_baglan() as conn:
+        rows = conn.execute(
+            "SELECT * FROM sinyal_gecmisi ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
+        veriler = [dict(r) for r in rows]
+
+        tum = conn.execute("SELECT durum, getiri_yuzde FROM sinyal_gecmisi").fetchall()
+        toplam = len(tum)
+        basarili = sum(1 for r in tum if r["durum"] in ("HEDEF TUTTU", "DÜŞÜŞ TUTTU"))
+        basarisiz = sum(1 for r in tum if r["durum"] in ("STOP OLDU", "TERSTE KALDI"))
+        acik = sum(1 for r in tum if r["durum"] == "ACIK")
+        kapali = basarili + basarisiz
+        getiriler = [float(r["getiri_yuzde"]) for r in tum if r["getiri_yuzde"] is not None]
+
+    return {
+        "ozet": {
+            "toplam": toplam,
+            "basarili": basarili,
+            "basarisiz": basarisiz,
+            "acik": acik,
+            "basari_orani": round((basarili / kapali) * 100) if kapali > 0 else None,
+            "ort_getiri": round(sum(getiriler) / len(getiriler), 2) if getiriler else None,
+        },
+        "veriler": veriler,
+    }
+
+
+# --- PİYASA REJİM FİLTRESİ (XU100 + BTC + KORKU & AÇGÖZLÜLÜK) ---
+FNG_TR = {
+    "Extreme Fear": "Aşırı Korku",
+    "Fear": "Korku",
+    "Neutral": "Nötr",
+    "Greed": "Açgözlülük",
+    "Extreme Greed": "Aşırı Açgözlülük",
+}
+
+
+def piyasa_rejimini_getir(zorla: bool = False) -> dict:
+    """BIST 100 (XU100.IS), Bitcoin ve Kripto Korku & Açgözlülük endeksini 5 dk önbellekli döndürür."""
+    global PIYASA_CACHE
+    simdi_ts = time.time()
+    if not zorla and PIYASA_CACHE and (simdi_ts - PIYASA_CACHE[0]) < PIYASA_CACHE_SANIYE:
+        return PIYASA_CACHE[1]
+
+    bist = {"fiyat": None, "degisim": None, "trend": "BELİRSİZ"}
+    btc = {"fiyat": None, "degisim": None, "trend": "BELİRSİZ"}
+    korku_acgozluluk = {"skor": None, "etiket": "Alınamadı"}
+
+    try:
+        df_bist = yf.Ticker("XU100.IS").history(period="2mo", interval="1d")
+        if len(df_bist) >= 2:
+            son = float(df_bist["Close"].iloc[-1])
+            onceki = float(df_bist["Close"].iloc[-2])
+            ema20 = float(df_bist["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+            bist = {
+                "fiyat": round(son, 2),
+                "degisim": round(((son - onceki) / onceki) * 100, 2) if onceki else 0.0,
+                "trend": "YUKARI" if son >= ema20 else "DÜŞÜŞ",
+            }
+    except Exception as e:
+        logger.warning("XU100.IS piyasa özeti alınamadı: %s", e)
+
+    try:
+        ohlcv_btc = exchange.fetch_ohlcv("BTC/USDT", timeframe="1d", limit=30)
+        if len(ohlcv_btc) >= 2:
+            closes = pd.Series([c[4] for c in ohlcv_btc])
+            son = float(closes.iloc[-1])
+            onceki = float(closes.iloc[-2])
+            ema20 = float(closes.ewm(span=20, adjust=False).mean().iloc[-1])
+            btc = {
+                "fiyat": round(son, 2),
+                "degisim": round(((son - onceki) / onceki) * 100, 2) if onceki else 0.0,
+                "trend": "YUKARI" if son >= ema20 else "DÜŞÜŞ",
+            }
+    except Exception as e:
+        logger.warning("BTC/USDT piyasa özeti alınamadı: %s", e)
+
+    try:
+        yanit = httpx.get("https://api.alternative.me/fng/?limit=1", timeout=5.0)
+        if yanit.status_code == 200:
+            veri = yanit.json().get("data", [])
+            if veri:
+                skor = int(veri[0]["value"])
+                ing = veri[0].get("value_classification", "Neutral")
+                korku_acgozluluk = {"skor": skor, "etiket": FNG_TR.get(ing, ing)}
+    except Exception as e:
+        logger.warning("Fear & Greed endeksi alınamadı: %s", e)
+
+    uyari = None
+    if (bist["degisim"] is not None and bist["degisim"] <= -2.0) or (
+        btc["degisim"] is not None and btc["degisim"] <= -3.5
+    ):
+        uyari = "⚠️ Piyasa genelinde sert satış baskısı var — dip alımlarında kademeli ve temkinli ilerleyin."
+    elif korku_acgozluluk["skor"] is not None and korku_acgozluluk["skor"] <= 25:
+        uyari = "🟢 Kripto piyasasında Aşırı Korku bölgesi — tarihsel olarak güçlü dip fırsatları oluşabilir."
+
+    sonuc = {
+        "bist100": bist,
+        "btc": btc,
+        "korku_acgozluluk": korku_acgozluluk,
+        "uyari": uyari,
+        "zaman": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    PIYASA_CACHE = (simdi_ts, sonuc)
+    return sonuc
 
 
 class SembolIstek(BaseModel):
@@ -122,6 +422,7 @@ class PozisyonIstek(BaseModel):
     hedef_2: float | None = None
     stop_loss: float
     iz_suren_yuzde: float = 3.0
+    yatirim_tutari: float | None = None
 
 
 def indikatorleri_hesapla(df: pd.DataFrame) -> pd.DataFrame:
@@ -138,18 +439,15 @@ def indikatorleri_hesapla(df: pd.DataFrame) -> pd.DataFrame:
     df["bb_upper"] = df["sma20"] + (df["std20"] * 2)
     df["bb_lower"] = df["sma20"] - (df["std20"] * 2)
 
-    # MACD (12, 26, 9)
     ema12 = df["close"].ewm(span=12, adjust=False).mean()
     ema26 = df["close"].ewm(span=26, adjust=False).mean()
     df["macd"] = ema12 - ema26
     df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
     df["macd_hist"] = df["macd"] - df["macd_signal"]
 
-    # Trend (EMA 50 ve EMA 200)
     df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
     df["ema200"] = df["close"].ewm(span=200, adjust=False).mean()
 
-    # ATR (14) - Oynaklık bazlı dinamik hedef ve stop-loss için
     high = df["high"] if "high" in df.columns else df["close"]
     low = df["low"] if "low" in df.columns else df["close"]
     prev_close = df["close"].shift(1)
@@ -159,7 +457,6 @@ def indikatorleri_hesapla(df: pd.DataFrame) -> pd.DataFrame:
     ).max(axis=1)
     df["atr"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
 
-    # Hacim oranı
     if "volume" in df.columns and df["volume"].notna().any():
         vol_sma = df["volume"].rolling(window=20).mean().replace(0, float("nan"))
         df["vol_ratio"] = df["volume"] / vol_sma
@@ -178,14 +475,10 @@ def uyumsuzluk_tespit_et(df: pd.DataFrame) -> str | None:
     ilk = pencere.iloc[:12]
     son = pencere.iloc[12:]
 
-    # Pozitif uyumsuzluk: Fiyat daha düşük dip yaparken RSI daha yüksek dip yapıyorsa
     if son["close"].min() < ilk["close"].min() * 0.998 and son["rsi"].min() > ilk["rsi"].min() + 2.0 and float(son["rsi"].iloc[-1]) <= 45:
         return "POZİTİF"
-
-    # Negatif uyumsuzluk: Fiyat daha yüksek tepe yaparken RSI daha düşük tepe yapıyorsa
     if son["close"].max() > ilk["close"].max() * 1.002 and son["rsi"].max() < ilk["rsi"].max() - 2.0 and float(son["rsi"].iloc[-1]) >= 55:
         return "NEGATİF"
-
     return None
 
 
@@ -223,7 +516,7 @@ def mini_backtest_hesapla(df: pd.DataFrame) -> dict:
     sinyal_sayisi = 0
     basarili = 0
     getiriler = []
-    son_giris_idx = -10  # Üst üste aynı bölgeden birden fazla işlem sayma
+    son_giris_idx = -10
 
     for i in range(20, len(df) - 12):
         if i - son_giris_idx < 8:
@@ -289,7 +582,6 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
     bb_alt = float(son["bb_lower"])
     bb_orta = float(son["sma20"])
     bb_ust = float(son["bb_upper"])
-    ema50 = float(son["ema50"])
     atr = float(son["atr"]) if not pd.isna(son["atr"]) and float(son["atr"]) > 0 else ham_fiyat * 0.02
     macd_hist = float(son["macd_hist"])
     onceki_hist = float(onceki["macd_hist"]) if not pd.isna(onceki["macd_hist"]) else macd_hist
@@ -299,7 +591,6 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
     mtf = ust_zaman_dilimi_analizi(df)
     backtest = mini_backtest_hesapla(df)
 
-    # Fırsat / Güven Skoru (0 - 100) ve Türkçe açıklamalar
     skor = 50
     nedenler = []
 
@@ -356,17 +647,12 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
 
     skor = max(0, min(100, int(round(skor))))
 
-    # ATR bazlı dinamik hedefler ve stop-loss
     dinamik_stop = ham_fiyat - max(ham_fiyat * 0.015, min(atr * 1.5, ham_fiyat * 0.12))
     dinamik_hedef_1 = max(ham_fiyat + max(ham_fiyat * 0.025, atr * 2.0), bb_orta)
     dinamik_hedef_2 = max(dinamik_hedef_1 + max(ham_fiyat * 0.02, atr * 1.5), bb_ust)
 
     if rsi <= 30 and ham_fiyat <= bb_alt * 1.01:
-        # Düşen bıçak koruması: üst zaman dilimi çok sert düşüyorsa ve uyumsuzluk yoksa temkinli ol
-        if mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF":
-            sinyal = "AL BÖLGESİ"
-        else:
-            sinyal = "GÜÇLÜ AL (DİP)"
+        sinyal = "AL BÖLGESİ" if (mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF") else "GÜÇLÜ AL (DİP)"
         hedef = round(dinamik_hedef_1, basamak)
         hedef_2 = round(dinamik_hedef_2, basamak)
         stop_loss = round(dinamik_stop, basamak)
@@ -445,7 +731,7 @@ def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dic
 
 
 def tum_sembolleri_tara(zaman_dilimi: str = "1h") -> list[dict]:
-    """Takip listesindeki tüm sembolleri paralel olarak tarar."""
+    """Takip listesindeki tüm sembolleri paralel tarar, güçlü sinyalleri kaydeder ve açık sinyalleri değerlendirir."""
     veri = sembolleri_yukle()
     gorevler = []
     for s in veri.get("Kripto", []):
@@ -464,6 +750,15 @@ def tum_sembolleri_tara(zaman_dilimi: str = "1h") -> list[dict]:
 
     sira = {s: idx for idx, (s, _) in enumerate(gorevler)}
     sonuclar.sort(key=lambda x: sira.get(x["sembol"], 999))
+
+    fiyat_haritasi = {}
+    for item in sonuclar:
+        if "hata" not in item:
+            fiyat_haritasi[item["sembol"]] = item["fiyat"]
+            if item.get("sinyal") in BILDIRIM_SINYALLERI:
+                sinyal_gecmisine_kaydet(item)
+
+    acik_sinyalleri_degerlendir(fiyat_haritasi)
     return sonuclar
 
 
@@ -485,6 +780,7 @@ def firsat_evrenini_tara(kategori: str = "TUMU", zaman_dilimi: str = "1h", zorla
         gorevler.extend((s, "Hisse") for s in FIRSAT_EVRENI["ABD"])
 
     sonuclar = []
+    fiyat_haritasi = {}
     with ThreadPoolExecutor(max_workers=10) as havuz:
         future_map = {
             havuz.submit(tek_sembol_analiz, s, p, zaman_dilimi): (s, p)
@@ -494,7 +790,11 @@ def firsat_evrenini_tara(kategori: str = "TUMU", zaman_dilimi: str = "1h", zorla
             res = fut.result()
             if "hata" not in res:
                 sonuclar.append(res)
+                fiyat_haritasi[res["sembol"]] = res["fiyat"]
+                if res.get("sinyal") in BILDIRIM_SINYALLERI:
+                    sinyal_gecmisine_kaydet(res)
 
+    acik_sinyalleri_degerlendir(fiyat_haritasi)
     sonuclar.sort(key=lambda x: (x.get("skor", 0), -x.get("rsi", 50)), reverse=True)
     FIRSAT_CACHE[cache_key] = (simdi_ts, sonuclar)
     return sonuclar
@@ -543,26 +843,37 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
     return "\n".join(satirlar)
 
 
+async def telegram_direkt_mesaj_gonder(html_metin: str, chat_id: str | None = None) -> bool:
+    """Cooldown olmadan doğrudan Telegram yanıtı gönderir."""
+    hedef_chat = chat_id or TELEGRAM_CHAT_ID
+    if not TELEGRAM_BOT_TOKEN or not hedef_chat:
+        return False
+
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {"chat_id": hedef_chat, "text": html_metin, "parse_mode": "HTML"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            yanit = await client.post(url, json=payload)
+            yanit.raise_for_status()
+        return True
+    except Exception as e:
+        logger.error("Telegram mesajı gönderilemedi: %s", e)
+        return False
+
+
 async def telegram_ham_mesaj_gonder(sembol: str, olay: str, html_metin: str) -> bool:
-    """Cooldown kontrolü yaparak Telegram'a mesaj gönderir."""
+    """Cooldown kontrolü yaparak Telegram'a bildirim gönderir."""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return False
     if cooldown_aktif_mi(sembol, olay):
         logger.info("Soğuma süresi aktif, bildirim atlandı: %s (%s)", sembol, olay)
         return False
 
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": html_metin, "parse_mode": "HTML"}
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            yanit = await client.post(url, json=payload)
-            yanit.raise_for_status()
+    basarili = await telegram_direkt_mesaj_gonder(html_metin)
+    if basarili:
         telegram_gonderim_gecmisi[(sembol, olay)] = datetime.now()
         logger.info("Telegram bildirimi gönderildi: %s (%s)", sembol, olay)
-        return True
-    except Exception as e:
-        logger.error("Telegram bildirimi gönderilemedi (%s): %s", sembol, e)
-        return False
+    return basarili
 
 
 async def telegram_bildirim_gonder(veri: dict) -> bool:
@@ -573,10 +884,11 @@ async def telegram_bildirim_gonder(veri: dict) -> bool:
 
 
 def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -> tuple[dict, bool]:
-    """Pozisyonun zirvesini, iz süren stop seviyesini ve satış durumunu hesaplar."""
+    """Pozisyonun zirvesini, iz süren stop seviyesini, kâr/zarar tutarını ve durumunu hesaplar."""
     degisti = False
     en_yuksek = float(poz.get("en_yuksek_fiyat") or poz["alis_fiyati"])
     iz_yuzde = float(poz.get("iz_suren_yuzde") or 3.0)
+    yatirim_tutari = poz.get("yatirim_tutari")
 
     if guncel is not None and guncel > en_yuksek:
         en_yuksek = guncel
@@ -590,8 +902,12 @@ def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -
         if guncel is not None and poz["alis_fiyati"] > 0
         else None
     )
+    kar_tutari = (
+        round(float(yatirim_tutari) * (kar_yuzde / 100.0), 2)
+        if yatirim_tutari and kar_yuzde is not None
+        else None
+    )
 
-    # İz süren stop, fiyat alışın en az %3 üzerine çıktıktan sonra devreye girer
     karda_zirve = en_yuksek >= poz["alis_fiyati"] * 1.03
 
     durum = "BEKLEMEDE"
@@ -614,10 +930,208 @@ def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -
         "iz_suren_stop": iz_suren_stop,
         "guncel_fiyat": guncel,
         "kar_yuzde": kar_yuzde,
+        "kar_tutari": kar_tutari,
         "durum": durum,
         "rsi": analiz.get("rsi"),
     }
     return zengin, degisti
+
+
+# --- İKİ YÖNLÜ TELEGRAM BOT KOMUT İŞLEYİCİSİ ---
+def firsat_listesi_mesaji(baslik: str, veriler: list[dict], adet: int = 5) -> str:
+    """Fırsat taraması sonuçlarını kompakt Telegram HTML listesine dönüştürür."""
+    secilen = [v for v in veriler if "hata" not in v and not v["sinyal"].startswith("GÜÇLÜ SAT")][:adet]
+    if not secilen:
+        return f"{baslik}\nŞu an öne çıkan güçlü bir dip/alım adayı bulunamadı."
+
+    satirlar = [f"<b>{baslik}</b>", ""]
+    for idx, item in enumerate(secilen, 1):
+        para = "₺" if item["sembol"].endswith(".IS") else "$"
+        bt = item.get("backtest") or {}
+        bt_txt = f" | Karne: %{bt['basari_orani']}" if bt.get("sinyal_sayisi", 0) > 0 else ""
+        uyari = " ⚠️" if item.get("dusen_bicak") else ""
+        satirlar.append(
+            f"{idx}. <b>{item['sembol']}</b> — Skor: <b>{item['skor']}/100</b>{uyari}\n"
+            f"   💰 {item['fiyat']} {para} | RSI: {item['rsi']} | {item['sinyal']}\n"
+            f"   🎯 Hedef: {item['hedef_fiyat']} {para} (+%{item.get('potansiyel_yuzde') or 0}) | 🛑 Stop: {item['stop_loss']} {para}{bt_txt}"
+        )
+    return "\n".join(satirlar)
+
+
+async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
+    """Gelen Telegram komutunu işler ve yanıt metnini döndürür."""
+    if TELEGRAM_CHAT_ID and str(gonderen_chat_id) != str(TELEGRAM_CHAT_ID):
+        logger.warning("Yetkisiz chat_id komutu engellendi: %s", gonderen_chat_id)
+        return None
+
+    parcalar = metin.strip().split()
+    if not parcalar:
+        return None
+
+    komut = parcalar[0].lower().split("@")[0]
+
+    if komut in ("/start", "/yardim", "/help"):
+        return (
+            "🤖 <b>Akıllı Dip &amp; Hedef Botu Komutları</b>\n\n"
+            "🔍 <code>/dip</code> — En güçlü 5 dip/alım fırsatını bulur\n"
+            "📊 <code>/tara bist</code> — BIST 30'daki en iyi 5 adayı listeler\n"
+            "🪙 <code>/tara kripto</code> — Kripto piyasasındaki en iyi 5 adayı listeler\n"
+            "🇺🇸 <code>/tara abd</code> — ABD hisselerindeki en iyi 5 adayı listeler\n"
+            "🧭 <code>/piyasa</code> — BIST 100, BTC ve Korku &amp; Açgözlülük özeti\n"
+            "🎯 <code>/portfoy</code> — Aldıklarının canlı kâr/zarar ve iz süren stop durumu\n"
+            "📜 <code>/gecmis</code> — Kaydedilen sinyallerin gerçek başarı karnesi\n"
+            "➕ <code>/ekle THYAO.IS</code> veya <code>/ekle XRP</code> — Takip listesine ekler\n"
+            "ℹ️ <code>/durum</code> — Sunucu ve veritabanı bilgisi"
+        )
+
+    if komut == "/piyasa":
+        oz = await asyncio.to_thread(piyasa_rejimini_getir, False)
+        b = oz["bist100"]
+        c = oz["btc"]
+        f = oz["korku_acgozluluk"]
+        satirlar = [
+            "🧭 <b>Genel Piyasa Rejimi</b>",
+            f"🇹🇷 <b>BIST 100:</b> {b['fiyat']} ({'+' if (b['degisim'] or 0) >= 0 else ''}%{b['degisim']}) • {b['trend']}",
+            f"₿ <b>Bitcoin:</b> {c['fiyat']} $ ({'+' if (c['degisim'] or 0) >= 0 else ''}%{c['degisim']}) • {c['trend']}",
+            f"😱 <b>Korku &amp; Açgözlülük:</b> {f['skor']}/100 ({f['etiket']})",
+        ]
+        if oz.get("uyari"):
+            satirlar.append(f"\n{oz['uyari']}")
+        return "\n".join(satirlar)
+
+    if komut == "/durum":
+        liste = sembolleri_yukle()
+        poz_sayisi = len(pozisyonlari_yukle())
+        gecmis = sinyal_gecmisi_ozeti(limit=5)["ozet"]
+        return (
+            f"✅ <b>Sinyal Motoru Aktif (SQLite)</b>\n"
+            f"📋 Takip: {len(liste.get('Kripto', []))} Kripto, {len(liste.get('Hisse', []))} Hisse\n"
+            f"🎯 Açık Pozisyon: {poz_sayisi} | 📜 Kayıtlı Sinyal: {gecmis['toplam']}\n"
+            f"⏱️ Tarama Aralığı: Her {TARAMA_ARALIGI_DAKIKA} dk ({TARAMA_ZAMAN_DILIMI})"
+        )
+
+    if komut == "/gecmis":
+        veri = sinyal_gecmisi_ozeti(limit=5)
+        oz = veri["ozet"]
+        if oz["toplam"] == 0:
+            return "📜 Henüz kaydedilmiş güçlü sinyal yok. Sistem <code>GÜÇLÜ AL</code> veya <code>GÜÇLÜ SAT</code> yakaladığında otomatik kaydeder."
+        basari_txt = f"%{oz['basari_orani']}" if oz["basari_orani"] is not None else "Henüz kapanan yok"
+        ort_txt = f"{'+' if (oz['ort_getiri'] or 0) >= 0 else ''}%{oz['ort_getiri']}" if oz["ort_getiri"] is not None else "-"
+        satirlar = [
+            "📜 <b>Sinyal Performans Karnesi</b>",
+            f"Toplam: <b>{oz['toplam']}</b> | Başarı: <b>{basari_txt}</b> | Ort. Getiri: <b>{ort_txt}</b>",
+            "",
+        ]
+        for s in veri["veriler"]:
+            getiri_ek = f" ({'+' if s['getiri_yuzde'] >= 0 else ''}%{s['getiri_yuzde']})" if s["getiri_yuzde"] is not None else ""
+            satirlar.append(f"• <b>{s['sembol']}</b> {s['sinyal']} @ {s['giris_fiyati']} → <b>{s['durum']}</b>{getiri_ek}")
+        return "\n".join(satirlar)
+
+    if komut == "/dip":
+        sonuclar = await asyncio.to_thread(firsat_evrenini_tara, "TUMU", TARAMA_ZAMAN_DILIMI, False)
+        return firsat_listesi_mesaji("🔍 En Güçlü 5 Dip & Alım Fırsatı (BIST + Kripto + ABD)", sonuclar, 5)
+
+    if komut == "/tara":
+        hedef = parcalar[1].upper() if len(parcalar) > 1 else "TUMU"
+        eslesme = {"BIST": "BIST", "KRIPTO": "Kripto", "KRİPTO": "Kripto", "ABD": "ABD", "TUMU": "TUMU"}
+        kategori = eslesme.get(hedef, "TUMU")
+        sonuclar = await asyncio.to_thread(firsat_evrenini_tara, kategori, TARAMA_ZAMAN_DILIMI, False)
+        return firsat_listesi_mesaji(f"📊 {kategori} Piyasası En İyi 5 Fırsat", sonuclar, 5)
+
+    if komut == "/portfoy":
+        pozlar = pozisyonlari_yukle()
+        if not pozlar:
+            return "🎯 Şu an açık pozisyonun yok. Arayüzden herhangi bir kartta <b>Aldım</b> diyerek ekleyebilirsin."
+
+        satirlar = ["🎯 <b>Aldıklarım &amp; Canlı Durum</b>", ""]
+        for poz in pozlar:
+            analiz = await asyncio.to_thread(tek_sembol_analiz, poz["sembol"], poz["piyasa"], TARAMA_ZAMAN_DILIMI)
+            guncel = analiz.get("fiyat") if "hata" not in analiz else None
+            zengin, degisti = pozisyon_durumu_degerlendir(poz, guncel, analiz)
+            if degisti:
+                pozisyon_zirve_guncelle(poz["sembol"], zengin["en_yuksek_fiyat"])
+            para = "₺" if poz["sembol"].endswith(".IS") else "$"
+            kar_y = zengin["kar_yuzde"]
+            kar_t = zengin["kar_tutari"]
+            tutar_ek = f" ({'+' if kar_t >= 0 else ''}{kar_t} {para})" if kar_t is not None else ""
+            satirlar.append(
+                f"• <b>{poz['sembol']}</b>: {guncel} {para} ({'+' if (kar_y or 0) >= 0 else ''}%{kar_y}{tutar_ek})\n"
+                f"  Durum: <b>{zengin['durum']}</b> | İz Süren: {zengin['iz_suren_stop']} {para}"
+            )
+        return "\n".join(satirlar)
+
+    if komut == "/ekle":
+        if len(parcalar) < 2:
+            return "Kullanım: <code>/ekle GARAN.IS</code> veya <code>/ekle XRP</code>"
+        sembol = parcalar[1].strip().upper()
+        if sembol.endswith(".IS") or sembol in FIRSAT_EVRENI["ABD"]:
+            piyasa = "Hisse"
+        else:
+            piyasa = "Kripto"
+            if "/" not in sembol:
+                sembol = f"{sembol}/USDT"
+
+        veritabani_baslat()
+        with db_baglan() as conn:
+            var_mi = conn.execute(
+                "SELECT 1 FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, piyasa)
+            ).fetchone()
+            if var_mi:
+                return f"ℹ️ <b>{sembol}</b> zaten takip listende var."
+            conn.execute(
+                "INSERT INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)",
+                (sembol, piyasa, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            )
+        return f"✅ <b>{sembol}</b> ({piyasa}) takip listene eklendi."
+
+    return None
+
+
+async def telegram_komut_dinleyici():
+    """Telegram Bot API getUpdates ile gelen komutları arka planda dinler."""
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+
+    logger.info("İki yönlü Telegram komut dinleyicisi başlatıldı (/dip, /tara, /piyasa, /portfoy, /gecmis, /ekle).")
+    offset = 0
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
+
+    while True:
+        try:
+            async with httpx.AsyncClient(timeout=35.0) as client:
+                yanit = await client.get(url, params={"offset": offset, "timeout": 25})
+                if yanit.status_code == 200:
+                    veri = yanit.json()
+                    for guncelleme in veri.get("result", []):
+                        offset = guncelleme["update_id"] + 1
+                        mesaj = guncelleme.get("message") or {}
+                        metin = mesaj.get("text", "")
+                        chat_id = str((mesaj.get("chat") or {}).get("id", ""))
+                        if metin.startswith("/"):
+                            cevap = await telegram_komut_isle(metin, chat_id)
+                            if cevap:
+                                await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id)
+                else:
+                    await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            logger.info("Telegram komut dinleyicisi durduruldu.")
+            break
+        except Exception as e:
+            logger.warning("Telegram dinleyici geçici hata: %s", e)
+            await asyncio.sleep(5)
+
+
+async def sabah_ozeti_gonder():
+    """Hafta içi her sabah 09:45'te BIST ve Kripto günün en iyi 3 fırsatını Telegram'a gönderir."""
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return
+    try:
+        sonuclar = await asyncio.to_thread(firsat_evrenini_tara, "TUMU", TARAMA_ZAMAN_DILIMI, True)
+        mesaj = firsat_listesi_mesaji("☀️ Günaydın! BIST & Kripto Sabah Fırsat Özeti", sonuclar, 3)
+        await telegram_direkt_mesaj_gonder(mesaj)
+        logger.info("Sabah fırsat özeti Telegram'a gönderildi.")
+    except Exception as e:
+        logger.error("Sabah özeti gönderilirken hata: %s", e)
 
 
 async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
@@ -626,7 +1140,6 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
     if not pozisyonlar:
         return
 
-    liste_degisti = False
     for poz in pozisyonlar:
         analiz = await asyncio.to_thread(tek_sembol_analiz, poz["sembol"], poz["piyasa"], zaman_dilimi)
         if "hata" in analiz:
@@ -635,10 +1148,12 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
         fiyat = analiz["fiyat"]
         zengin, degisti = pozisyon_durumu_degerlendir(poz, fiyat, analiz)
         if degisti:
-            liste_degisti = True
+            pozisyon_zirve_guncelle(poz["sembol"], zengin["en_yuksek_fiyat"])
 
         para = "₺" if poz["sembol"].endswith(".IS") else "$"
         kar_yuzde = zengin["kar_yuzde"]
+        kar_t = zengin["kar_tutari"]
+        tutar_str = f" / {'+' if kar_t >= 0 else ''}{kar_t} {para}" if kar_t is not None else ""
         durum = zengin["durum"]
 
         if durum == "İZ SÜREN STOP (KÂRI KİLİTLE / SAT)":
@@ -646,7 +1161,7 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
                 f"🔒 <b>İZ SÜREN STOP TETİKLENDİ (KÂRI KİLİTLE)!</b>\n"
                 f"📌 <b>Sembol:</b> {poz['sembol']}\n"
                 f"📈 <b>Görülen Zirve:</b> {zengin['en_yuksek_fiyat']} {para}\n"
-                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde})\n"
+                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde}{tutar_str})\n"
                 f"🛑 <b>İz Süren Seviye (-%{zengin['iz_suren_yuzde']}):</b> {zengin['iz_suren_stop']} {para}"
             )
             await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_TRAILING", mesaj)
@@ -654,7 +1169,7 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
             mesaj = (
                 f"🚀 <b>2. HEDEF GELDİ (SATIŞ ZAMANI)!</b>\n"
                 f"📌 <b>Sembol:</b> {poz['sembol']}\n"
-                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde})\n"
+                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde}{tutar_str})\n"
                 f"🎯 <b>2. Hedef:</b> {poz['hedef_2']} {para}"
             )
             await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_HEDEF_2", mesaj)
@@ -662,7 +1177,7 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
             mesaj = (
                 f"🎯 <b>1. HEDEF GELDİ (KÂR AL)!</b>\n"
                 f"📌 <b>Sembol:</b> {poz['sembol']}\n"
-                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde})\n"
+                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde}{tutar_str})\n"
                 f"🎯 <b>1. Hedef:</b> {poz['hedef_1']} {para}"
             )
             await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_HEDEF_1", mesaj)
@@ -670,13 +1185,10 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
             mesaj = (
                 f"🛑 <b>STOP-LOSS SEVİYESİNE DÜŞTÜ!</b>\n"
                 f"📌 <b>Sembol:</b> {poz['sembol']}\n"
-                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Durum: %{kar_yuzde})\n"
+                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Durum: %{kar_yuzde}{tutar_str})\n"
                 f"🛑 <b>Stop-Loss:</b> {poz['stop_loss']} {para}"
             )
             await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_STOP", mesaj)
-
-    if liste_degisti:
-        pozisyonlari_kaydet(pozisyonlar)
 
 
 async def arka_plan_taramasi():
@@ -706,7 +1218,10 @@ async def arka_plan_taramasi():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Uygulama açılışında arka plan tarayıcısını başlatır, kapanışta güvenle durdurur."""
+    """Uygulama açılışında SQLite veritabanını, tarayıcıyı, sabah özetini ve Telegram dinleyicisini başlatır."""
+    global telegram_dinleyici_gorevi
+    veritabani_baslat()
+
     scheduler.add_job(
         arka_plan_taramasi,
         trigger=IntervalTrigger(minutes=TARAMA_ARALIGI_DAKIKA),
@@ -715,15 +1230,34 @@ async def lifespan(app: FastAPI):
         max_instances=1,
         coalesce=True,
     )
+    scheduler.add_job(
+        sabah_ozeti_gonder,
+        trigger=CronTrigger(day_of_week="mon-fri", hour=9, minute=45),
+        id="sabah_firsat_ozeti",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     scheduler.start()
+
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        telegram_dinleyici_gorevi = asyncio.create_task(telegram_komut_dinleyici())
+
     logger.info(
-        "Arka plan tarayıcısı başlatıldı (her %d dakikada bir, soğuma süresi: %d sn).",
+        "Arka plan tarayıcısı başlatıldı (SQLite: %s, her %d dk, cooldown: %d sn).",
+        DB_PATH,
         TARAMA_ARALIGI_DAKIKA,
         TELEGRAM_COOLDOWN_SANIYE,
     )
     try:
         yield
     finally:
+        if telegram_dinleyici_gorevi and not telegram_dinleyici_gorevi.done():
+            telegram_dinleyici_gorevi.cancel()
+            try:
+                await telegram_dinleyici_gorevi
+            except asyncio.CancelledError:
+                pass
         if scheduler.running:
             scheduler.shutdown(wait=False)
             logger.info("Arka plan tarayıcısı durduruldu.")
@@ -741,19 +1275,27 @@ app.add_middleware(
 
 @app.get("/saglik")
 def saglik_kontrolu():
-    """Sunucu ve arka plan zamanlayıcısının durumunu döndürür."""
+    """Sunucu, veritabanı, zamanlayıcı ve Telegram bot durumunu döndürür."""
     return {
         "durum": "aktif",
+        "veritabani": DB_PATH,
         "tarayici_aktif": scheduler.running,
         "tarama_araligi_dakika": TARAMA_ARALIGI_DAKIKA,
         "telegram_yapilandirildi": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
+        "telegram_komut_dinleyici": bool(telegram_dinleyici_gorevi and not telegram_dinleyici_gorevi.done()),
         "zaman": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
 
+@app.get("/piyasa-ozeti")
+def piyasa_ozeti(zorla: bool = False):
+    """BIST 100 (XU100.IS), Bitcoin ve Kripto Korku & Açgözlülük endeksini döndürür."""
+    return piyasa_rejimini_getir(zorla=zorla)
+
+
 @app.post("/sembol-ekle")
 def sembol_ekle(istek: SembolIstek):
-    veri = sembolleri_yukle()
+    veritabani_baslat()
     sembol = istek.sembol.strip().upper()
 
     if istek.piyasa not in ["Kripto", "Hisse"]:
@@ -762,22 +1304,29 @@ def sembol_ekle(istek: SembolIstek):
     if istek.piyasa == "Kripto" and "/" not in sembol:
         sembol = f"{sembol}/USDT"
 
-    if sembol in veri[istek.piyasa]:
-        raise HTTPException(status_code=400, detail="Bu sembol zaten listede var.")
-
-    veri[istek.piyasa].append(sembol)
-    sembolleri_kaydet(veri)
+    with db_baglan() as conn:
+        var_mi = conn.execute(
+            "SELECT 1 FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, istek.piyasa)
+        ).fetchone()
+        if var_mi:
+            raise HTTPException(status_code=400, detail="Bu sembol zaten listede var.")
+        conn.execute(
+            "INSERT INTO semboller (sembol, piyasa, eklenme_zamani) VALUES (?, ?, ?)",
+            (sembol, istek.piyasa, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        )
     return {"mesaj": f"{sembol} eklendi.", "sembol": sembol}
 
 
 @app.delete("/sembol-sil")
 def sembol_sil(sembol: str, piyasa: str):
-    veri = sembolleri_yukle()
-    if piyasa in veri and sembol in veri[piyasa]:
-        veri[piyasa].remove(sembol)
-        sembolleri_kaydet(veri)
-        return {"mesaj": f"{sembol} silindi."}
-    raise HTTPException(status_code=404, detail="Sembol bulunamadı.")
+    veritabani_baslat()
+    with db_baglan() as conn:
+        cur = conn.execute(
+            "DELETE FROM semboller WHERE sembol = ? AND piyasa = ?", (sembol, piyasa)
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Sembol bulunamadı.")
+    return {"mesaj": f"{sembol} silindi."}
 
 
 @app.get("/sinyaller")
@@ -793,55 +1342,67 @@ def firsatlari_tara(kategori: str = "TUMU", zaman_dilimi: str = "1h", zorla: boo
     return {"toplam": len(sonuclar), "veriler": sonuclar}
 
 
+@app.get("/sinyal-gecmisi")
+def sinyal_gecmisini_getir(limit: int = 50):
+    """Sistemin ürettiği geçmiş GÜÇLÜ AL / SAT sinyallerini ve gerçek başarı karnesini döndürür."""
+    return sinyal_gecmisi_ozeti(limit=limit)
+
+
 @app.get("/pozisyonlar")
 def pozisyonlari_getir(zaman_dilimi: str = "1h"):
     """Aldığım pozisyonların canlı fiyat, kâr/zarar, zirve ve iz süren stop durumlarını döndürür."""
     pozisyonlar = pozisyonlari_yukle()
     sonuclar = []
-    liste_degisti = False
 
     for poz in pozisyonlar:
         analiz = tek_sembol_analiz(poz["sembol"], poz["piyasa"], zaman_dilimi)
         guncel = analiz.get("fiyat") if "hata" not in analiz else None
         zengin, degisti = pozisyon_durumu_degerlendir(poz, guncel, analiz)
         if degisti:
-            liste_degisti = True
+            pozisyon_zirve_guncelle(poz["sembol"], zengin["en_yuksek_fiyat"])
         sonuclar.append(zengin)
-
-    if liste_degisti:
-        pozisyonlari_kaydet(pozisyonlar)
 
     return {"toplam": len(sonuclar), "veriler": sonuclar}
 
 
 @app.post("/pozisyon-ekle")
 def pozisyon_ekle(istek: PozisyonIstek):
-    pozisyonlar = pozisyonlari_yukle()
+    veritabani_baslat()
     sembol = istek.sembol.strip().upper()
-    if any(p["sembol"] == sembol for p in pozisyonlar):
-        raise HTTPException(status_code=400, detail="Bu sembol zaten aldıklarım listesinde.")
+    eklenme = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    yeni = {
-        "sembol": sembol,
-        "piyasa": istek.piyasa,
-        "alis_fiyati": istek.alis_fiyati,
-        "en_yuksek_fiyat": istek.alis_fiyati,
-        "hedef_1": istek.hedef_1,
-        "hedef_2": istek.hedef_2,
-        "stop_loss": istek.stop_loss,
-        "iz_suren_yuzde": istek.iz_suren_yuzde,
-        "eklenme_zamani": datetime.now().strftime("%Y-%m-%d %H:%M"),
-    }
-    pozisyonlar.append(yeni)
-    pozisyonlari_kaydet(pozisyonlar)
-    return {"mesaj": f"{sembol} takibe alındı.", "pozisyon": yeni}
+    with db_baglan() as conn:
+        var_mi = conn.execute("SELECT 1 FROM pozisyonlar WHERE sembol = ?", (sembol,)).fetchone()
+        if var_mi:
+            raise HTTPException(status_code=400, detail="Bu sembol zaten aldıklarım listesinde.")
+        conn.execute(
+            """
+            INSERT INTO pozisyonlar
+            (sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sembol,
+                istek.piyasa,
+                istek.alis_fiyati,
+                istek.alis_fiyati,
+                istek.hedef_1,
+                istek.hedef_2,
+                istek.stop_loss,
+                istek.iz_suren_yuzde,
+                istek.yatirim_tutari,
+                eklenme,
+            ),
+        )
+
+    return {"mesaj": f"{sembol} takibe alındı.", "sembol": sembol}
 
 
 @app.delete("/pozisyon-sil")
 def pozisyon_sil(sembol: str):
-    pozisyonlar = pozisyonlari_yukle()
-    yeni_liste = [p for p in pozisyonlar if p["sembol"] != sembol]
-    if len(yeni_liste) == len(pozisyonlar):
-        raise HTTPException(status_code=404, detail="Pozisyon bulunamadı.")
-    pozisyonlari_kaydet(yeni_liste)
+    veritabani_baslat()
+    with db_baglan() as conn:
+        cur = conn.execute("DELETE FROM pozisyonlar WHERE sembol = ?", (sembol,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Pozisyon bulunamadı.")
     return {"mesaj": f"{sembol} pozisyonu kapatıldı."}

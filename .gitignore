@@ -1,6 +1,10 @@
 # Ortam değişkenleri (gizli anahtarlar)
 .env
 
+# Yerel SQLite veritabanı dosyaları
+*.db
+*.sqlite3
+
 # Python önbellek ve derlenmiş dosyalar
 __pycache__/
 *.pyc

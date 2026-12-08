@@ -1,0 +1,18 @@
+{
+  "name": "Akıllı Dip & Hedef Motoru",
+  "short_name": "Sinyal Motoru",
+  "description": "BIST, ABD ve Kripto için akıllı dip, hedef ve iz süren stop sinyal paneli.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "lang": "tr",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
