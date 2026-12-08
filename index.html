@@ -110,11 +110,11 @@
             <div class="bg-gradient-to-r from-slate-900 to-slate-900/70 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
                     <h2 class="text-base font-bold text-white">Akıllı Dip &amp; Yükseliş Adayı Tarayıcısı</h2>
-                    <p class="text-xs text-slate-400">ATR dinamik hedefler, RSI uyumsuzluğu, üst zaman dilimi trend onayı ve geçmiş başarı karnesiyle 60 varlığı puanlar.</p>
+                    <p class="text-xs text-slate-400">ATR dinamik hedefler, RSI uyumsuzluğu, üst zaman dilimi trend onayı ve geçmiş başarı karnesiyle 105 varlığı puanlar.</p>
                 </div>
                 <div class="flex flex-wrap gap-2">
-                    <button onclick="firsatKategoriSec('TUMU')" data-cat="TUMU" class="cat-btn bg-blue-600 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold">Tümü (60)</button>
-                    <button onclick="firsatKategoriSec('BIST')" data-cat="BIST" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">BIST 30</button>
+                    <button onclick="firsatKategoriSec('TUMU')" data-cat="TUMU" class="cat-btn bg-blue-600 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold">Tümü (105)</button>
+                    <button onclick="firsatKategoriSec('BIST')" data-cat="BIST" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">BIST 100 (75)</button>
                     <button onclick="firsatKategoriSec('Kripto')" data-cat="Kripto" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">Kripto (20)</button>
                     <button onclick="firsatKategoriSec('ABD')" data-cat="ABD" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">ABD Borsası</button>
                 </div>
@@ -961,6 +961,7 @@
                 const mumBoga = item.mum_formasyon.includes("BOĞA") || item.mum_formasyon.includes("ÇEKİÇ");
                 rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded ${mumBoga ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : "bg-rose-500/20 text-rose-300 border-rose-500/40"} border">🕯️ ${item.mum_formasyon}</span>`);
             }
+            if (item.lider_kagit) rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/40">🚀 Lider (+%${item.goreceli_guc})</span>`);
             if (item.risk_odul) rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">R/R 1:${item.risk_odul}</span>`);
 
             const bt = item.backtest || {};

@@ -86,7 +86,7 @@ TELEGRAM_INLINE_BUTONLAR = {
             {"text": "🧭 Piyasa Özeti", "callback_data": "CMD:/piyasa"},
         ],
         [
-            {"text": "📊 BIST 30 Tara", "callback_data": "CMD:/tara bist"},
+            {"text": "📊 BIST 100 Tara", "callback_data": "CMD:/tara bist"},
             {"text": "🪙 Kripto Tara", "callback_data": "CMD:/tara kripto"},
         ],
         [
@@ -125,6 +125,7 @@ FIRSAT_CACHE: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 FIRSAT_CACHE_SANIYE = 120
 PIYASA_CACHE: tuple[float, dict] | None = None
 PIYASA_CACHE_SANIYE = 300
+BENCHMARK_CACHE: dict[tuple[str, str], tuple[float, float]] = {}
 
 DOSYA_ADI = "semboller.json"
 POZISYON_DOSYASI = "pozisyonlar.json"
@@ -149,6 +150,15 @@ FIRSAT_EVRENI = {
         "TTKOM.IS", "PETKM.IS", "KRDMD.IS", "ENKAI.IS", "ARCLK.IS",
         "PGSUS.IS", "TAVHL.IS", "MGROS.IS", "SASA.IS", "HEKTS.IS",
         "KOZAL.IS", "EKGYO.IS", "ASTOR.IS", "KONTR.IS", "AEFES.IS",
+        "DOAS.IS", "BRSAN.IS", "ULKER.IS", "CCOLA.IS", "OYAKC.IS",
+        "CIMSA.IS", "ALARK.IS", "GUBRF.IS", "ODAS.IS", "VESTL.IS",
+        "VESBE.IS", "OTKAR.IS", "MAVI.IS", "SOKM.IS", "TKFEN.IS",
+        "DOHOL.IS", "TSKB.IS", "VAKBN.IS", "HALKB.IS", "ISGYO.IS",
+        "AKSEN.IS", "ZOREN.IS", "ENERY.IS", "GESAN.IS", "YEOTK.IS",
+        "EUPWR.IS", "SMRTG.IS", "ALFAS.IS", "MIATK.IS", "REEDR.IS",
+        "CWENE.IS", "KCAER.IS", "BRYAT.IS", "EGEEN.IS", "KONYA.IS",
+        "AGHOL.IS", "ANHYT.IS", "TURSG.IS", "MPARK.IS", "LOGO.IS",
+        "AKSA.IS", "BRISA.IS", "GOODY.IS", "TTRAK.IS", "KOZAA.IS",
     ],
     "ABD": [
         "AAPL", "MSFT", "NVDA", "TSLA", "AMZN",
@@ -987,7 +997,37 @@ def gercek_gunluk_degisim_hesapla(df: pd.DataFrame) -> float:
     return round(((son_fiyat - onceki) / onceki) * 100, 2) if onceki > 0 else 0.0
 
 
-def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
+def benchmark_10_mum_getiri(piyasa: str, sembol: str, zaman_dilimi: str = "1h") -> float | None:
+    """BIST hisseleri için XU100.IS, altcoinler için BTC/USDT son 10 mum getirisini 5 dk önbellekli döndürür."""
+    if piyasa == "Kripto":
+        if sembol == "BTC/USDT":
+            return None
+        hedef_bm = "BTC/USDT"
+    elif sembol.endswith(".IS"):
+        hedef_bm = "XU100.IS"
+    else:
+        return None
+
+    key = (hedef_bm, zaman_dilimi)
+    simdi_ts = time.time()
+    if key in BENCHMARK_CACHE and (simdi_ts - BENCHMARK_CACHE[key][0]) < 300:
+        return BENCHMARK_CACHE[key][1]
+
+    try:
+        df_bm = kripto_verisi_cek("BTC/USDT", zaman_dilimi=zaman_dilimi, limit=25) if hedef_bm == "BTC/USDT" else hisse_verisi_cek("XU100.IS", zaman_dilimi=zaman_dilimi)
+        if df_bm is not None and len(df_bm) >= 11:
+            son_c = float(df_bm["close"].iloc[-1])
+            on_once = float(df_bm["close"].iloc[-11])
+            if on_once > 0:
+                deg = round(((son_c - on_once) / on_once) * 100, 2)
+                BENCHMARK_CACHE[key] = (simdi_ts, deg)
+                return deg
+    except Exception:
+        pass
+    return None
+
+
+def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: float | None = None) -> dict:
     if df is None or len(df) < 20:
         raise ValueError("İndikatör hesaplamak için yeterli mum verisi yok (en az 20 mum gerekli).")
     df = indikatorleri_hesapla(df.copy())
@@ -1091,6 +1131,19 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
         skor -= 10
         nedenler.append(f"Tepe mum uyarısı: {mum_formasyon}")
 
+    # Göreceli Güç (Lider Kâğıt Avcısı: Hisse/XU100 veya Altcoin/BTC)
+    goreceli_guc = None
+    lider_kagit = False
+    if benchmark_degisim is not None and len(df) >= 11:
+        on_once = float(df["close"].iloc[-11])
+        if on_once > 0:
+            kagit_10 = ((ham_fiyat - on_once) / on_once) * 100
+            goreceli_guc = round(kagit_10 - benchmark_degisim, 2)
+            if goreceli_guc >= 3.0:
+                lider_kagit = True
+                skor += 8
+                nedenler.append(f"🚀 Endeksten +%{goreceli_guc} daha güçlü (Lider)")
+
     skor = max(0, min(100, int(round(skor))))
     dinamik_stop = ham_fiyat - max(ham_fiyat * 0.015, min(atr * 1.5, ham_fiyat * 0.12))
     if sr["destek"] and sr["destek"] < ham_fiyat and (ham_fiyat - sr["destek"]) / ham_fiyat <= 0.08:
@@ -1146,6 +1199,8 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
         "destek": sr["destek"],
         "direnc": sr["direnc"],
         "mum_formasyon": mum_formasyon,
+        "goreceli_guc": goreceli_guc,
+        "lider_kagit": lider_kagit,
         "backtest": backtest,
         "hacim_orani": round(vol_ratio, 2),
         "nedenler": nedenler,
@@ -1155,13 +1210,14 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
 
 def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dict:
     try:
+        bm = benchmark_10_mum_getiri(piyasa, sembol, zaman_dilimi)
         if piyasa == "Kripto":
             df = kripto_verisi_cek(sembol, zaman_dilimi=zaman_dilimi, limit=180)
-            return sinyal_uret(sembol, "Kripto", df)
+            return sinyal_uret(sembol, "Kripto", df, benchmark_degisim=bm)
         df = hisse_verisi_cek(sembol, zaman_dilimi=zaman_dilimi)
         if df.empty:
             return {"sembol": sembol, "piyasa": piyasa, "hata": "Veri bulunamadı"}
-        return sinyal_uret(sembol, piyasa, df)
+        return sinyal_uret(sembol, piyasa, df, benchmark_degisim=bm)
     except Exception as e:
         logger.warning("%s tarama hatası (%s): %s", piyasa, sembol, e)
         return {"sembol": sembol, "piyasa": piyasa, "hata": str(e)}
@@ -1451,7 +1507,7 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
     buton_eslesme = {
         "🔍 En İyi Dipler": "/dip",
         "🧭 Piyasa Özeti": "/piyasa",
-        "📊 BIST 30 Tara": "/tara bist",
+        "📊 BIST 100 Tara": "/tara bist",
         "🪙 Kripto Tara": "/tara kripto",
         "🎯 Aldıklarım": "/portfoy",
         "📜 Sinyal Geçmişi": "/gecmis",
@@ -1843,6 +1899,42 @@ async def sabah_ozeti_gonder():
         logger.error("Sabah özeti gönderilirken hata: %s", e)
 
 
+async def gun_sonu_raporu_gonder():
+    """Hafta içi 18:20 (TR) BIST kapanışı sonrası gün sonu portföy + yarının dip adaylarını gönderir."""
+    if not TELEGRAM_BOT_TOKEN:
+        return
+    try:
+        bist_sonuclar = await asyncio.to_thread(firsat_evrenini_tara, "BIST", "1h", True)
+        yarinin_adaylari = firsat_listesi_mesaji("🌙 BIST Gün Sonu — Yarın İzlenecek En İyi 3 Dip", bist_sonuclar, 3)
+
+        with db_baglan() as db:
+            profiller = db.fetchall("SELECT ad, telegram_chat_id FROM profiller")
+
+        gonderilen = set()
+        for p in profiller:
+            cid = (p.get("telegram_chat_id") or "").strip() or TELEGRAM_CHAT_ID
+            if not cid or cid in gonderilen:
+                continue
+            gonderilen.add(cid)
+
+            pozlar = pozisyonlari_yukle(p["ad"])
+            poz_satirlari = []
+            for poz in pozlar:
+                analiz = await asyncio.to_thread(tek_sembol_analiz, poz["sembol"], poz["piyasa"], "1h")
+                guncel = analiz.get("fiyat") if "hata" not in analiz else None
+                zengin, _ = pozisyon_durumu_degerlendir(poz, guncel, analiz)
+                para = "₺" if poz["sembol"].endswith(".IS") else "$"
+                ky = zengin["kar_yuzde"]
+                poz_satirlari.append(f"• <b>{poz['sembol']}</b>: {guncel} {para} ({'+' if (ky or 0) >= 0 else ''}%{ky}) — {zengin['durum']}")
+
+            poz_blok = ("🎯 <b>Açık Pozisyonlar Gün Sonu:</b>\n" + "\n".join(poz_satirlari) + "\n\n") if poz_satirlari else ""
+            await telegram_direkt_mesaj_gonder(poz_blok + yarinin_adaylari, chat_id=cid, klavye_goster=True)
+
+        logger.info("18:20 BIST Gün Sonu raporu gönderildi.")
+    except Exception as e:
+        logger.error("Gün sonu raporu gönderilirken hata: %s", e)
+
+
 async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
     """Tüm profillerin pozisyonlarını kontrol eder ve her kullanıcının kendi Telegram'ına atar."""
     pozisyonlar = pozisyonlari_yukle(profil=None)
@@ -1995,6 +2087,14 @@ async def lifespan(app: FastAPI):
         sabah_ozeti_gonder,
         trigger=CronTrigger(day_of_week="mon-fri", hour=9, minute=45, timezone=TR_TZ),
         id="sabah_firsat_ozeti",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        gun_sonu_raporu_gonder,
+        trigger=CronTrigger(day_of_week="mon-fri", hour=18, minute=20, timezone=TR_TZ),
+        id="gun_sonu_raporu",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
