@@ -63,6 +63,47 @@ BILDIRIM_SINYALLERI = {"GÜÇLÜ AL (DİP)", "GÜÇLÜ SAT (TEPE)"}
 # Spam engellemek için (hedef_chat, sembol, olay) -> son bildirim zamanı kaydı
 telegram_gonderim_gecmisi: dict[tuple[str, str, str], datetime] = {}
 
+# Telegram butonlarıyla adım adım "Alarm Kur" / "Sembol Ekle" akışı için bekleyen durum
+telegram_bekleyen_islem: dict[str, str] = {}
+
+# Mesaj altında doğrudan görünen tıklanabilir inline butonlar
+TELEGRAM_INLINE_BUTONLAR = {
+    "inline_keyboard": [
+        [
+            {"text": "🔍 En İyi Dipler", "callback_data": "CMD:/dip"},
+            {"text": "🧭 Piyasa Özeti", "callback_data": "CMD:/piyasa"},
+        ],
+        [
+            {"text": "📊 BIST 30 Tara", "callback_data": "CMD:/tara bist"},
+            {"text": "🪙 Kripto Tara", "callback_data": "CMD:/tara kripto"},
+        ],
+        [
+            {"text": "🎯 Aldıklarım", "callback_data": "CMD:/portfoy"},
+            {"text": "📜 Sinyal Geçmişi", "callback_data": "CMD:/gecmis"},
+        ],
+        [
+            {"text": "🔔 Alarm Kur", "callback_data": "ACT:ALARM"},
+            {"text": "➕ Sembol Ekle", "callback_data": "ACT:EKLE"},
+        ],
+        [
+            {"text": "ℹ️ Durum", "callback_data": "CMD:/durum"},
+            {"text": "🌐 Canlı Paneli Aç", "url": "https://tolgagitmez.github.io/sinyal-motoru/"},
+        ],
+    ]
+}
+
+TELEGRAM_BOT_KOMUTLARI = [
+    {"command": "dip", "description": "En güçlü 5 dip ve alım fırsatını bul"},
+    {"command": "piyasa", "description": "BIST 100, BTC ve Korku/Açgözlülük özeti"},
+    {"command": "tara", "description": "Piyasa tara (/tara bist, kripto, abd)"},
+    {"command": "portfoy", "description": "Aldıklarım ve iz süren stop durumu"},
+    {"command": "alarm", "description": "Özel fiyat alarmı kur (Örn: /alarm THYAO.IS 320)"},
+    {"command": "ekle", "description": "Takip listene sembol ekle (Örn: /ekle XRP)"},
+    {"command": "gecmis", "description": "Sinyal performans karnesi"},
+    {"command": "durum", "description": "Sunucu ve profil durumu"},
+    {"command": "yardim", "description": "Menü ve butonları aç"},
+]
+
 # Bellek içi önbellekler
 FIRSAT_CACHE: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 FIRSAT_CACHE_SANIYE = 120
@@ -993,12 +1034,16 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
     return "\n".join(satirlar)
 
 
-async def telegram_direkt_mesaj_gonder(html_metin: str, chat_id: str | None = None) -> bool:
+async def telegram_direkt_mesaj_gonder(
+    html_metin: str, chat_id: str | None = None, klavye_goster: bool = False
+) -> bool:
     hedef_chat = chat_id or TELEGRAM_CHAT_ID
     if not TELEGRAM_BOT_TOKEN or not hedef_chat:
         return False
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {"chat_id": hedef_chat, "text": html_metin, "parse_mode": "HTML"}
+    if klavye_goster:
+        payload["reply_markup"] = TELEGRAM_INLINE_BUTONLAR
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             yanit = await client.post(url, json=payload)
@@ -1007,6 +1052,20 @@ async def telegram_direkt_mesaj_gonder(html_metin: str, chat_id: str | None = No
     except Exception as e:
         logger.error("Telegram mesajı gönderilemedi: %s", e)
         return False
+
+
+async def telegram_komut_menusunu_kaydet():
+    """Telegram sohbetindeki sol alt 'Menü' butonuna tüm komutları otomatik kaydeder."""
+    if not TELEGRAM_BOT_TOKEN:
+        return
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyCommands"
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            yanit = await client.post(url, json={"commands": TELEGRAM_BOT_KOMUTLARI})
+            if yanit.status_code == 200:
+                logger.info("Telegram bot komut menüsü (setMyCommands) kaydedildi.")
+    except Exception as e:
+        logger.warning("Telegram komut menüsü kaydedilemedi: %s", e)
 
 
 async def telegram_ham_mesaj_gonder(sembol: str, olay: str, html_metin: str, chat_id: str | None = None) -> bool:
@@ -1113,13 +1172,59 @@ def firsat_listesi_mesaji(baslik: str, veriler: list[dict], adet: int = 5) -> st
 
 
 async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
-    """Gelen Telegram komutunu ilgili kullanıcının profili üzerinde işler."""
+    """Gelen Telegram komutunu veya hızlı erişim butonunu ilgili profil üzerinde işler."""
     profil = chat_id_icin_profil_bul(gonderen_chat_id)
     if profil is None:
         logger.warning("Yetkisiz chat_id komutu engellendi: %s", gonderen_chat_id)
         return None
 
-    parcalar = metin.strip().split()
+    ham = metin.strip()
+    if not ham:
+        return None
+
+    cid = str(gonderen_chat_id)
+
+    # Hızlı klavye butonlarını karşılık gelen komutlara çevir
+    buton_eslesme = {
+        "🔍 En İyi Dipler": "/dip",
+        "🧭 Piyasa Özeti": "/piyasa",
+        "📊 BIST 30 Tara": "/tara bist",
+        "🪙 Kripto Tara": "/tara kripto",
+        "🎯 Aldıklarım": "/portfoy",
+        "📜 Sinyal Geçmişi": "/gecmis",
+        "ℹ️ Durum": "/durum",
+    }
+    if ham in buton_eslesme:
+        telegram_bekleyen_islem.pop(cid, None)
+        ham = buton_eslesme[ham]
+    elif ham == "🔔 Alarm Kur":
+        telegram_bekleyen_islem[cid] = "ALARM"
+        return (
+            "🔔 <b>Özel Fiyat Alarmı</b>\n"
+            "Sembol ve hedef fiyatı aralarında boşluk bırakarak yaz:\n"
+            "• Örnek: <code>THYAO.IS 320</code>\n"
+            "• Örnek: <code>BTC 85000</code>\n\n"
+            "<i>İptal etmek için <code>iptal</code> yazabilirsin.</i>"
+        )
+    elif ham == "➕ Sembol Ekle":
+        telegram_bekleyen_islem[cid] = "EKLE"
+        return (
+            "➕ <b>Takip Listesine Sembol Ekle</b>\n"
+            "Eklemek istediğin sembolü yaz:\n"
+            "• Hisse: <code>GARAN.IS</code> veya <code>NVDA</code>\n"
+            "• Kripto: <code>XRP</code> veya <code>DOGE</code>\n\n"
+            "<i>İptal etmek için <code>iptal</code> yazabilirsin.</i>"
+        )
+    elif cid in telegram_bekleyen_islem and not ham.startswith("/"):
+        bekleyen = telegram_bekleyen_islem.pop(cid)
+        if ham.lower() in ("iptal", "vazgeç", "vazgec"):
+            return "❌ İşlem iptal edildi."
+        if bekleyen == "ALARM":
+            ham = f"/alarm {ham}"
+        elif bekleyen == "EKLE":
+            ham = f"/ekle {ham}"
+
+    parcalar = ham.split()
     if not parcalar:
         return None
     komut = parcalar[0].lower().split("@")[0]
@@ -1255,10 +1360,46 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
     return None
 
 
+async def telegram_callback_isle(callback: dict):
+    """Mesaj altındaki inline butonlara tıklandığında ilgili işlemi çalıştırır."""
+    cb_id = callback.get("id")
+    veri = callback.get("data", "")
+    chat_id = str(((callback.get("message") or {}).get("chat") or {}).get("id", ""))
+
+    # Telegram'daki yükleniyor ikonunu anında kapat
+    if cb_id and TELEGRAM_BOT_TOKEN:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/answerCallbackQuery",
+                    json={"callback_query_id": cb_id},
+                )
+        except Exception:
+            pass
+
+    if not chat_id:
+        return
+
+    if veri.startswith("CMD:"):
+        komut_metni = veri[4:]
+        cevap = await telegram_komut_isle(komut_metni, chat_id)
+        if cevap:
+            await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id, klavye_goster=True)
+    elif veri == "ACT:ALARM":
+        cevap = await telegram_komut_isle("🔔 Alarm Kur", chat_id)
+        if cevap:
+            await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id, klavye_goster=False)
+    elif veri == "ACT:EKLE":
+        cevap = await telegram_komut_isle("➕ Sembol Ekle", chat_id)
+        if cevap:
+            await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id, klavye_goster=False)
+
+
 async def telegram_komut_dinleyici():
     if not TELEGRAM_BOT_TOKEN:
         return
-    logger.info("İki yönlü çoklu profil Telegram komut dinleyicisi başlatıldı.")
+    await telegram_komut_menusunu_kaydet()
+    logger.info("İki yönlü Telegram dinleyicisi başlatıldı (mesaj altı inline butonlar + menü aktif).")
     offset = 0
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
     while True:
@@ -1268,13 +1409,16 @@ async def telegram_komut_dinleyici():
                 if yanit.status_code == 200:
                     for guncelleme in yanit.json().get("result", []):
                         offset = guncelleme["update_id"] + 1
+                        if "callback_query" in guncelleme:
+                            await telegram_callback_isle(guncelleme["callback_query"])
+                            continue
                         mesaj = guncelleme.get("message") or {}
-                        metin = mesaj.get("text", "")
+                        metin = (mesaj.get("text") or "").strip()
                         chat_id = str((mesaj.get("chat") or {}).get("id", ""))
-                        if metin.startswith("/"):
+                        if metin:
                             cevap = await telegram_komut_isle(metin, chat_id)
                             if cevap:
-                                await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id)
+                                await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id, klavye_goster=True)
                 elif yanit.status_code == 409:
                     await asyncio.sleep(10)
                 else:
