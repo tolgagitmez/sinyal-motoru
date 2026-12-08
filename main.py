@@ -3,6 +3,8 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import asyncio
+import csv
+import io
 import json
 import logging
 import os
@@ -15,6 +17,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 import ccxt
 from dotenv import load_dotenv
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 import httpx
 import pandas as pd
@@ -114,8 +117,10 @@ TELEGRAM_BOT_KOMUTLARI = [
     {"command": "portfoy", "description": "Aldıklarım ve iz süren stop durumu"},
     {"command": "alarm", "description": "Özel fiyat alarmı kur (Örn: /alarm THYAO.IS 320)"},
     {"command": "ekle", "description": "Takip listene sembol ekle (Örn: /ekle XRP)"},
+    {"command": "ekle_alim", "description": "Açık pozisyona kademeli alım (DCA) ekle"},
     {"command": "gecmis", "description": "Sinyal performans karnesi"},
     {"command": "kar", "description": "Kapanan işlemler ve gerçekleşen kâr defteri"},
+    {"command": "haftalik", "description": "Son 7 günlük haftalık kâr ve strateji raporu"},
     {"command": "durum", "description": "Sunucu ve profil durumu"},
     {"command": "yardim", "description": "Menü ve butonları aç"},
 ]
@@ -126,6 +131,72 @@ FIRSAT_CACHE_SANIYE = 120
 PIYASA_CACHE: tuple[float, dict] | None = None
 PIYASA_CACHE_SANIYE = 300
 BENCHMARK_CACHE: dict[tuple[str, str], tuple[float, float]] = {}
+GUNLUK_DIP_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+# BIST 100 Sektör Haritası (Portföy yoğunlaşma ve risk kalkanı için)
+SEKTOR_HARITASI: dict[str, str] = {
+    # Banka
+    "GARAN.IS": "Banka", "AKBNK.IS": "Banka", "YKBNK.IS": "Banka", "ISCTR.IS": "Banka",
+    "TSKB.IS": "Banka", "VAKBN.IS": "Banka", "HALKB.IS": "Banka",
+    # Holding
+    "SAHOL.IS": "Holding", "KCHOL.IS": "Holding", "DOHOL.IS": "Holding", "ALARK.IS": "Holding",
+    "AGHOL.IS": "Holding", "TKFEN.IS": "Holding", "BRYAT.IS": "Holding",
+    # Havacılık
+    "THYAO.IS": "Havacılık", "PGSUS.IS": "Havacılık", "TAVHL.IS": "Havacılık",
+    # Enerji & Yenilenebilir
+    "TUPRS.IS": "Enerji", "ASTOR.IS": "Enerji", "KONTR.IS": "Enerji", "ODAS.IS": "Enerji",
+    "AKSEN.IS": "Enerji", "ZOREN.IS": "Enerji", "ENERY.IS": "Enerji", "GESAN.IS": "Enerji",
+    "YEOTK.IS": "Enerji", "EUPWR.IS": "Enerji", "SMRTG.IS": "Enerji", "ALFAS.IS": "Enerji",
+    "CWENE.IS": "Enerji",
+    # Sanayi, Metal & Madencilik
+    "EREGL.IS": "Sanayi & Metal", "KRDMD.IS": "Sanayi & Metal", "KOZAL.IS": "Sanayi & Metal",
+    "KOZAA.IS": "Sanayi & Metal", "BRSAN.IS": "Sanayi & Metal", "KCAER.IS": "Sanayi & Metal",
+    "EGEEN.IS": "Sanayi & Metal", "ARCLK.IS": "Sanayi & Metal", "VESTL.IS": "Sanayi & Metal",
+    "VESBE.IS": "Sanayi & Metal",
+    # Otomotiv & Lastik
+    "FROTO.IS": "Otomotiv", "TOASO.IS": "Otomotiv", "DOAS.IS": "Otomotiv",
+    "OTKAR.IS": "Otomotiv", "TTRAK.IS": "Otomotiv", "BRISA.IS": "Otomotiv", "GOODY.IS": "Otomotiv",
+    # Perakende & Gıda
+    "BIMAS.IS": "Perakende & Gıda", "MGROS.IS": "Perakende & Gıda", "SOKM.IS": "Perakende & Gıda",
+    "MAVI.IS": "Perakende & Gıda", "ULKER.IS": "Perakende & Gıda", "CCOLA.IS": "Perakende & Gıda",
+    "AEFES.IS": "Perakende & Gıda",
+    # Teknoloji, Savunma & İletişim
+    "ASELS.IS": "Teknoloji & Savunma", "TCELL.IS": "Teknoloji & Savunma", "TTKOM.IS": "Teknoloji & Savunma",
+    "MIATK.IS": "Teknoloji & Savunma", "REEDR.IS": "Teknoloji & Savunma", "LOGO.IS": "Teknoloji & Savunma",
+    # İnşaat, Çimento & GYO
+    "ENKAI.IS": "İnşaat & GYO", "EKGYO.IS": "İnşaat & GYO", "ISGYO.IS": "İnşaat & GYO",
+    "OYAKC.IS": "İnşaat & GYO", "CIMSA.IS": "İnşaat & GYO", "KONYA.IS": "İnşaat & GYO",
+    # Kimya, Cam & Gübre
+    "SISE.IS": "Kimya & Cam", "PETKM.IS": "Kimya & Cam", "SASA.IS": "Kimya & Cam",
+    "HEKTS.IS": "Kimya & Cam", "GUBRF.IS": "Kimya & Cam", "AKSA.IS": "Kimya & Cam",
+    # Sigorta & Sağlık
+    "ANHYT.IS": "Sigorta & Sağlık", "TURSG.IS": "Sigorta & Sağlık", "MPARK.IS": "Sigorta & Sağlık",
+}
+
+
+def sektor_bul(sembol: str, piyasa: str = "Hisse") -> str:
+    s = sembol.strip().upper()
+    if piyasa == "Kripto" or "/" in s:
+        return "Kripto"
+    if s in SEKTOR_HARITASI:
+        return SEKTOR_HARITASI[s]
+    if s.endswith(".IS"):
+        return "BIST Diğer"
+    return "ABD Hisse"
+
+
+def sektor_dagilimi_hesapla(pozisyonlar: list[dict]) -> dict:
+    """Açık pozisyonların sektör dağılımını ve 3+ yoğunlaşma uyarılarını hesaplar."""
+    dagilim: dict[str, int] = {}
+    for p in pozisyonlar:
+        sek = sektor_bul(p["sembol"], p.get("piyasa", "Hisse"))
+        dagilim[sek] = dagilim.get(sek, 0) + 1
+    uyarilar = [
+        f"⚠️ {sek} sektöründe {adet} açık pozisyonun var (tek sektör yoğunlaşma riski)."
+        for sek, adet in sorted(dagilim.items(), key=lambda x: -x[1])
+        if adet >= 3
+    ]
+    return {"dagilim": dagilim, "uyarilar": uyarilar}
 
 DOSYA_ADI = "semboller.json"
 POZISYON_DOSYASI = "pozisyonlar.json"
@@ -722,6 +793,16 @@ class PozisyonIstek(BaseModel):
     profil: str = VARSAYILAN_PROFIL
 
 
+class PozisyonEkAlimIstek(BaseModel):
+    sembol: str
+    ek_fiyat: float
+    ek_tutar: float | None = None
+    hedef_1: float | None = None
+    hedef_2: float | None = None
+    stop_loss: float | None = None
+    profil: str = VARSAYILAN_PROFIL
+
+
 class FiyatAlarmIstek(BaseModel):
     sembol: str
     piyasa: str
@@ -1201,6 +1282,9 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         "mum_formasyon": mum_formasyon,
         "goreceli_guc": goreceli_guc,
         "lider_kagit": lider_kagit,
+        "sektor": sektor_bul(sembol, piyasa),
+        "altin_dip": False,
+        "gunluk_rsi": None,
         "backtest": backtest,
         "hacim_orani": round(vol_ratio, 2),
         "nedenler": nedenler,
@@ -1208,16 +1292,52 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
     }
 
 
+def gunluk_dip_onayi_getir(sembol: str, piyasa: str) -> dict:
+    """Saatlik dip adaylarını Günlük (1d) RSI ve alt Bollinger uyumuyla doğrular (30 dk önbellekli)."""
+    anahtar = (piyasa, sembol)
+    simdi_ts = time.time()
+    cached = GUNLUK_DIP_CACHE.get(anahtar)
+    if cached and (simdi_ts - cached[0]) < 1800:
+        return cached[1]
+    try:
+        df_1d = kripto_verisi_cek(sembol, zaman_dilimi="1d", limit=60) if piyasa == "Kripto" else hisse_verisi_cek(sembol, zaman_dilimi="1d")
+        if df_1d is None or len(df_1d) < 20:
+            sonuc = {"onay": False, "gunluk_rsi": None}
+        else:
+            df_1d = indikatorleri_hesapla(df_1d)
+            son = df_1d.iloc[-1]
+            g_rsi = float(son["rsi"]) if pd.notna(son["rsi"]) else 50.0
+            g_close = float(son["close"])
+            g_bb_low = float(son["bb_low"]) if pd.notna(son["bb_low"]) else 0.0
+            onay = (g_rsi <= 42.0) or (g_bb_low > 0 and g_close <= g_bb_low * 1.03)
+            sonuc = {"onay": onay, "gunluk_rsi": round(g_rsi, 1)}
+    except Exception:
+        sonuc = {"onay": False, "gunluk_rsi": None}
+    GUNLUK_DIP_CACHE[anahtar] = (simdi_ts, sonuc)
+    return sonuc
+
+
 def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dict:
     try:
         bm = benchmark_10_mum_getiri(piyasa, sembol, zaman_dilimi)
         if piyasa == "Kripto":
             df = kripto_verisi_cek(sembol, zaman_dilimi=zaman_dilimi, limit=180)
-            return sinyal_uret(sembol, "Kripto", df, benchmark_degisim=bm)
-        df = hisse_verisi_cek(sembol, zaman_dilimi=zaman_dilimi)
-        if df.empty:
-            return {"sembol": sembol, "piyasa": piyasa, "hata": "Veri bulunamadı"}
-        return sinyal_uret(sembol, piyasa, df, benchmark_degisim=bm)
+            sonuc = sinyal_uret(sembol, "Kripto", df, benchmark_degisim=bm)
+        else:
+            df = hisse_verisi_cek(sembol, zaman_dilimi=zaman_dilimi)
+            if df.empty:
+                return {"sembol": sembol, "piyasa": piyasa, "hata": "Veri bulunamadı"}
+            sonuc = sinyal_uret(sembol, piyasa, df, benchmark_degisim=bm)
+
+        # Çoklu Zaman Dilimi "Altın Dip" Onayı (1s/4s + Günlük RSI/Destek uyumu)
+        if zaman_dilimi != "1d" and "AL" in sonuc.get("sinyal", "") and (sonuc.get("skor") or 0) >= 70:
+            g_onay = gunluk_dip_onayi_getir(sembol, piyasa)
+            sonuc["gunluk_rsi"] = g_onay.get("gunluk_rsi")
+            if g_onay.get("onay"):
+                sonuc["altin_dip"] = True
+                sonuc["skor"] = min(100, int(sonuc["skor"]) + 6)
+                sonuc["nedenler"] = [f"🏆 Altın Dip (Günlük RSI: {g_onay['gunluk_rsi']})"] + list(sonuc.get("nedenler") or [])
+        return sonuc
     except Exception as e:
         logger.warning("%s tarama hatası (%s): %s", piyasa, sembol, e)
         return {"sembol": sembol, "piyasa": piyasa, "hata": str(e)}
@@ -1278,12 +1398,19 @@ def firsat_evrenini_tara(kategori: str = "TUMU", zaman_dilimi: str = "1h", zorla
     return sonuclar
 
 
-def cooldown_aktif_mi(chat_id: str, sembol: str, olay: str, simdi: datetime | None = None) -> bool:
+def cooldown_aktif_mi(
+    chat_id: str,
+    sembol: str,
+    olay: str,
+    simdi: datetime | None = None,
+    cooldown_saniye: int | None = None,
+) -> bool:
     simdi = simdi or simdi_tr()
     son_gonderim = telegram_gonderim_gecmisi.get((chat_id, sembol, olay))
     if son_gonderim is None:
         return False
-    return (simdi - son_gonderim) < timedelta(seconds=TELEGRAM_COOLDOWN_SANIYE)
+    sure = cooldown_saniye if cooldown_saniye is not None else TELEGRAM_COOLDOWN_SANIYE
+    return (simdi - son_gonderim) < timedelta(seconds=sure)
 
 
 def telegram_mesaji_hazirla(veri: dict) -> str:
@@ -1312,6 +1439,8 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
         satirlar.append(f"🧱 <b>Destek / Direnç:</b> {veri.get('destek') or '-'} / {veri.get('direnc') or '-'} {para_birimi}")
     if veri.get("mum_formasyon"):
         satirlar.append(f"🕯️ <b>Mum Formasyonu:</b> {veri['mum_formasyon']}")
+    if veri.get("altin_dip"):
+        satirlar.append(f"🏆 <b>ALTIN DİP (MTF Onaylı):</b> Günlük RSI {veri.get('gunluk_rsi', '-')}")
     if veri.get("nedenler"):
         satirlar.append(f"💡 <b>Neden:</b> {', '.join(veri['nedenler'][:2])}")
     satirlar.append(f"🕒 <b>Zaman:</b> {veri['zaman']}")
@@ -1363,11 +1492,12 @@ async def telegram_ham_mesaj_gonder(
     html_metin: str,
     chat_id: str | None = None,
     ozel_butonlar: dict | None = None,
+    cooldown_saniye: int | None = None,
 ) -> bool:
     hedef_chat = chat_id or TELEGRAM_CHAT_ID
     if not TELEGRAM_BOT_TOKEN or not hedef_chat:
         return False
-    if cooldown_aktif_mi(hedef_chat, sembol, olay):
+    if cooldown_aktif_mi(hedef_chat, sembol, olay, cooldown_saniye=cooldown_saniye):
         return False
     basarili = await telegram_direkt_mesaj_gonder(
         html_metin, chat_id=hedef_chat, ozel_butonlar=ozel_butonlar
@@ -1435,6 +1565,27 @@ def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -
         elif analiz.get("sinyal") in ("GÜÇLÜ SAT (TEPE)", "SAT BÖLGESİ") and (kar_yuzde or 0) >= 2.0:
             durum = "TEPE UYARISI (SAT)"
 
+    # Pozisyon bekleme süresi ve 5+ gün yatay kalan "Ölü Sermaye" tespiti
+    bekleme_gunu = 0
+    eklenme_str = str(poz.get("eklenme_zamani") or "").strip()
+    if eklenme_str:
+        for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+            try:
+                eklenme_dt = datetime.strptime(eklenme_str, fmt).replace(tzinfo=TR_TZ)
+                bekleme_gunu = max(0, int((simdi_tr() - eklenme_dt).total_seconds() // 86400))
+                break
+            except ValueError:
+                continue
+
+    olu_sermaye = (
+        bekleme_gunu >= 5
+        and kar_yuzde is not None
+        and (-2.0 <= kar_yuzde <= 2.0)
+        and durum == "BEKLEMEDE"
+    )
+    if olu_sermaye:
+        durum = f"ÖLÜ SERMAYE ({bekleme_gunu} GÜNDÜR YATAY)"
+
     return {
         **poz,
         "en_yuksek_fiyat": en_yuksek,
@@ -1444,8 +1595,89 @@ def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -
         "kar_yuzde": kar_yuzde,
         "kar_tutari": kar_tutari,
         "durum": durum,
+        "bekleme_gunu": bekleme_gunu,
+        "olu_sermaye": olu_sermaye,
+        "sektor": sektor_bul(poz["sembol"], poz.get("piyasa", "Hisse")),
         "rsi": analiz.get("rsi"),
     }, degisti
+
+
+def pozisyon_kademeli_ekle(
+    profil: str,
+    sembol: str,
+    ek_fiyat: float,
+    ek_tutar: float | None = None,
+    hedef_1: float | None = None,
+    hedef_2: float | None = None,
+    stop_loss: float | None = None,
+) -> dict:
+    """Mevcut açık pozisyona kademeli alım (DCA) ekler ve ağırlıklı ortalama maliyeti günceller."""
+    if ek_fiyat <= 0:
+        raise ValueError("Ek alım fiyatı sıfırdan büyük olmalıdır.")
+    if ek_tutar is not None and ek_tutar <= 0:
+        raise ValueError("Ek yatırım tutarı sıfırdan büyük olmalıdır.")
+
+    with db_baglan() as db:
+        poz = db.fetchone(
+            "SELECT * FROM profil_pozisyonlar WHERE profil = ? AND sembol = ?",
+            (profil, sembol),
+        )
+        if not poz:
+            raise KeyError(f"{sembol} açık pozisyonlarda bulunamadı.")
+
+        eski_fiyat = float(poz["alis_fiyati"])
+        eski_tutar = float(poz["yatirim_tutari"]) if poz.get("yatirim_tutari") else None
+        basamak = 4 if min(eski_fiyat, ek_fiyat) < 10 else 2
+
+        if eski_tutar and ek_tutar:
+            eski_adet = eski_tutar / eski_fiyat
+            ek_adet = ek_tutar / ek_fiyat
+            toplam_tutar = round(eski_tutar + ek_tutar, 2)
+            yeni_ort = round(toplam_tutar / (eski_adet + ek_adet), basamak)
+        elif ek_tutar and not eski_tutar:
+            # Eski tutar girilmemişse eşit kademe varsayılır
+            eski_adet = ek_tutar / eski_fiyat
+            ek_adet = ek_tutar / ek_fiyat
+            toplam_tutar = round(ek_tutar * 2, 2)
+            yeni_ort = round(toplam_tutar / (eski_adet + ek_adet), basamak)
+        elif eski_tutar and not ek_tutar:
+            # Yeni tutar girilmemişse mevcut bütçe kadar eşit ek alım varsayılır
+            eski_adet = eski_tutar / eski_fiyat
+            ek_adet = eski_tutar / ek_fiyat
+            toplam_tutar = round(eski_tutar * 2, 2)
+            yeni_ort = round(toplam_tutar / (eski_adet + ek_adet), basamak)
+        else:
+            toplam_tutar = None
+            yeni_ort = round((eski_fiyat + ek_fiyat) / 2.0, basamak)
+
+        oran = yeni_ort / eski_fiyat if eski_fiyat > 0 else 1.0
+        yeni_h1 = hedef_1 if hedef_1 is not None else round(float(poz["hedef_1"]) * oran, basamak)
+        yeni_h2 = (
+            hedef_2
+            if hedef_2 is not None
+            else (round(float(poz["hedef_2"]) * oran, basamak) if poz.get("hedef_2") else None)
+        )
+        yeni_sl = stop_loss if stop_loss is not None else round(float(poz["stop_loss"]) * oran, basamak)
+        yeni_zirve = max(float(poz.get("en_yuksek_fiyat") or yeni_ort), ek_fiyat, yeni_ort)
+
+        db.execute(
+            """
+            UPDATE profil_pozisyonlar
+            SET alis_fiyati = ?, en_yuksek_fiyat = ?, hedef_1 = ?, hedef_2 = ?, stop_loss = ?, yatirim_tutari = ?
+            WHERE profil = ? AND sembol = ?
+            """,
+            (yeni_ort, yeni_zirve, yeni_h1, yeni_h2, yeni_sl, toplam_tutar, profil, sembol),
+        )
+
+    return {
+        "sembol": sembol,
+        "eski_ortalama": eski_fiyat,
+        "yeni_ortalama": yeni_ort,
+        "toplam_tutar": toplam_tutar,
+        "hedef_1": yeni_h1,
+        "hedef_2": yeni_h2,
+        "stop_loss": yeni_sl,
+    }
 
 
 async def fiyat_alarmlarini_kontrol_et(zaman_dilimi: str):
@@ -1608,6 +1840,9 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
             f"🎯 Pozisyon: {poz_sayisi} | 🔔 Aktif Alarm: {alarm_sayisi} | 🕒 TR: {simdi_tr().strftime('%H:%M')}"
         )
 
+    if komut == "/haftalik":
+        return haftalik_rapor_olustur(profil)
+
     if komut == "/kar":
         with db_baglan() as db:
             kayitlar = db.fetchall(
@@ -1680,9 +1915,10 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
             para = "₺" if poz["sembol"].endswith(".IS") else "$"
             kar_y, kar_t = zengin["kar_yuzde"], zengin["kar_tutari"]
             tutar_ek = f" ({'+' if kar_t >= 0 else ''}{kar_t} {para})" if kar_t is not None else ""
+            gun_ek = f" • {zengin['bekleme_gunu']}g" if zengin.get("bekleme_gunu") else ""
             satirlar.append(
-                f"• <b>{poz['sembol']}</b>: {guncel} {para} ({'+' if (kar_y or 0) >= 0 else ''}%{kar_y}{tutar_ek})\n"
-                f"  Durum: <b>{zengin['durum']}</b> | İz Süren: {zengin['iz_suren_stop']} {para}"
+                f"• <b>{poz['sembol']}</b>{gun_ek}: {guncel} {para} ({'+' if (kar_y or 0) >= 0 else ''}%{kar_y}{tutar_ek})\n"
+                f"  Alış: {poz['alis_fiyati']} {para} | Durum: <b>{zengin['durum']}</b> | İz Süren: {zengin['iz_suren_stop']} {para}"
             )
         return "\n".join(satirlar)
 
@@ -1705,6 +1941,32 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
                 (profil, sembol, piyasa, simdi_tr().strftime("%Y-%m-%d %H:%M:%S")),
             )
         return f"✅ <b>{sembol}</b> ({piyasa}) <b>{profil}</b> takip listene eklendi."
+
+    if komut == "/ekle_alim":
+        if len(parcalar) < 3:
+            return "Kullanım: <code>/ekle_alim THYAO.IS 295 10000</code> (Sembol, Yeni Alış Fiyatı, [Opsiyonel Ek Tutar])"
+        sembol = parcalar[1].strip().upper()
+        if not sembol.endswith(".IS") and sembol not in FIRSAT_EVRENI["ABD"] and "/" not in sembol:
+            sembol = f"{sembol}/USDT"
+        try:
+            ek_fiyat = float(parcalar[2].replace(",", "."))
+            ek_tutar = float(parcalar[3].replace(",", ".")) if len(parcalar) > 3 else None
+        except ValueError:
+            return "⚠️ Fiyat ve tutar sayı olmalıdır. Örn: <code>/ekle_alim THYAO.IS 295 10000</code>"
+        try:
+            sonuc = pozisyon_kademeli_ekle(profil, sembol, ek_fiyat, ek_tutar)
+        except KeyError:
+            return f"⚠️ <b>{sembol}</b> açık pozisyonlarında bulunamadı. Önce alım yapıp takibe almalısın."
+        except ValueError as e:
+            return f"⚠️ {e}"
+        para = "₺" if sembol.endswith(".IS") else "$"
+        tutar_satir = f"💼 <b>Toplam Bütçe:</b> {sonuc['toplam_tutar']} {para}\n" if sonuc["toplam_tutar"] else ""
+        return (
+            f"➕ <b>{sembol} Kademeli Alım (DCA) Eklendi!</b>\n"
+            f"📉 <b>Ortalama Maliyet:</b> {sonuc['eski_ortalama']} → <b>{sonuc['yeni_ortalama']} {para}</b>\n"
+            f"{tutar_satir}"
+            f"🎯 <b>Yeni 1. Hedef:</b> {sonuc['hedef_1']} {para} | 🛑 <b>Stop:</b> {sonuc['stop_loss']} {para}"
+        )
 
     return None
 
@@ -1759,7 +2021,17 @@ async def telegram_callback_isle(callback: dict):
         with db_baglan() as db:
             var = db.fetchone("SELECT 1 AS x FROM profil_pozisyonlar WHERE profil = ? AND sembol = ?", (profil, sembol))
             if var:
-                await telegram_direkt_mesaj_gonder(f"ℹ️ <b>{sembol}</b> zaten Aldıklarım listende.", chat_id=chat_id, klavye_goster=True)
+                dca_butonu = {
+                    "inline_keyboard": [
+                        [{"text": f"➕ Kademeli Alım Ekle ({fiyat} {para})", "callback_data": f"DCA:{piyasa}:{sembol}"}]
+                    ]
+                }
+                await telegram_direkt_mesaj_gonder(
+                    f"ℹ️ <b>{sembol}</b> zaten Aldıklarım listende.\n"
+                    f"Güncel fiyattan (<b>{fiyat} {para}</b>) ek alım yapıp maliyet ortalamanı güncellemek ister misin?",
+                    chat_id=chat_id,
+                    ozel_butonlar=dca_butonu,
+                )
                 return
             db.execute(
                 """
@@ -1769,12 +2041,39 @@ async def telegram_callback_isle(callback: dict):
                 """,
                 (profil, sembol, piyasa, fiyat, fiyat, h1, h2, sl, simdi_tr().strftime("%Y-%m-%d %H:%M")),
             )
+        sek_ozet = sektor_dagilimi_hesapla(pozisyonlari_yukle(profil))
+        sek_uyari_txt = ("\n\n" + "\n".join(sek_ozet["uyarilar"])) if sek_ozet["uyarilar"] else ""
         await telegram_direkt_mesaj_gonder(
-            f"✅ <b>{sembol} Takibe Alındı!</b>\n"
+            f"✅ <b>{sembol} Takibe Alındı!</b> ({sektor_bul(sembol, piyasa)})\n"
             f"💰 Alış: {fiyat} {para}\n"
             f"🎯 1. Hedef: {h1} {para} | 🚀 2. Hedef: {h2} {para}\n"
-            f"🛑 Stop: {sl} {para} | 🔒 İz Süren Stop: -%3\n\n"
+            f"🛑 Stop: {sl} {para} | 🔒 İz Süren Stop: -%3{sek_uyari_txt}\n\n"
             f"<i>Tavan, tepe veya hedefe ulaştığında sana anında SAT bildirimi göndereceğim.</i>",
+            chat_id=chat_id,
+            klavye_goster=True,
+        )
+    elif veri.startswith("DCA:"):
+        profil = chat_id_icin_profil_bul(chat_id)
+        if not profil:
+            return
+        _, piyasa, sembol = veri.split(":", 2)
+        analiz = await asyncio.to_thread(tek_sembol_analiz, sembol, piyasa, TARAMA_ZAMAN_DILIMI)
+        if "hata" in analiz:
+            await telegram_direkt_mesaj_gonder(f"⚠️ {sembol} güncel fiyatı alınamadı.", chat_id=chat_id)
+            return
+        fiyat = analiz["fiyat"]
+        try:
+            sonuc = pozisyon_kademeli_ekle(profil, sembol, fiyat)
+        except Exception as e:
+            await telegram_direkt_mesaj_gonder(f"⚠️ Kademeli alım eklenemedi: {e}", chat_id=chat_id)
+            return
+        para = "₺" if sembol.endswith(".IS") else "$"
+        tutar_satir = f"💼 <b>Toplam Bütçe:</b> {sonuc['toplam_tutar']} {para}\n" if sonuc["toplam_tutar"] else ""
+        await telegram_direkt_mesaj_gonder(
+            f"➕ <b>{sembol} Kademeli Alım (DCA) Güncellendi!</b>\n"
+            f"📉 <b>Ortalama Maliyet:</b> {sonuc['eski_ortalama']} → <b>{sonuc['yeni_ortalama']} {para}</b>\n"
+            f"{tutar_satir}"
+            f"🎯 <b>Yeni 1. Hedef:</b> {sonuc['hedef_1']} {para} | 🛑 <b>Stop:</b> {sonuc['stop_loss']} {para}",
             chat_id=chat_id,
             klavye_goster=True,
         )
@@ -1935,6 +2234,61 @@ async def gun_sonu_raporu_gonder():
         logger.error("Gün sonu raporu gönderilirken hata: %s", e)
 
 
+def haftalik_rapor_olustur(profil: str) -> str:
+    """Son 7 günde kapanan işlemlerin haftalık performans ve strateji özetini hazırlar."""
+    sinir = (simdi_tr() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M")
+    with db_baglan() as db:
+        kayitlar = db.fetchall(
+            "SELECT * FROM kapanan_islemler WHERE profil = ? AND kapanis_zamani >= ? ORDER BY id DESC",
+            (profil, sinir),
+        )
+    if not kayitlar:
+        return (
+            f"📊 <b>Haftalık Performans Raporu ({profil})</b>\n"
+            f"Son 7 günde kapanmış işlemin bulunmuyor. Açık pozisyonlarını görmek için /portfoy yazabilirsin."
+        )
+    toplam = len(kayitlar)
+    karli = sum(1 for r in kayitlar if float(r["getiri_yuzde"]) > 0)
+    basari = round((karli / toplam) * 100)
+    ort = round(sum(float(r["getiri_yuzde"]) for r in kayitlar) / toplam, 2)
+    en_iyi = max(kayitlar, key=lambda r: float(r["getiri_yuzde"]))
+    en_kotu = min(kayitlar, key=lambda r: float(r["getiri_yuzde"]))
+    tl_kar = round(sum(float(r["kar_tutari"]) for r in kayitlar if r.get("kar_tutari") is not None and r["sembol"].endswith(".IS")), 2)
+    usd_kar = round(sum(float(r["kar_tutari"]) for r in kayitlar if r.get("kar_tutari") is not None and not r["sembol"].endswith(".IS")), 2)
+
+    satirlar = [
+        f"📊 <b>Haftalık Performans Raporu ({profil})</b>",
+        f"📅 <b>Son 7 Gün:</b> {toplam} işlem | Başarı: <b>%{basari} ({karli}/{toplam})</b>",
+        f"📈 <b>Ortalama Getiri:</b> {'+' if ort >= 0 else ''}%{ort}",
+    ]
+    if tl_kar != 0:
+        satirlar.append(f"🇹🇷 <b>Net BIST Kâr/Zarar:</b> {'+' if tl_kar >= 0 else ''}{tl_kar} ₺")
+    if usd_kar != 0:
+        satirlar.append(f"💵 <b>Net Kripto/ABD Kâr/Zarar:</b> {'+' if usd_kar >= 0 else ''}{usd_kar} $")
+    satirlar.extend([
+        f"🏆 <b>En İyi İşlem:</b> {en_iyi['sembol']} ({'+' if en_iyi['getiri_yuzde'] >= 0 else ''}%{en_iyi['getiri_yuzde']})",
+        f"⚠️ <b>En Zayıf İşlem:</b> {en_kotu['sembol']} ({'+' if en_kotu['getiri_yuzde'] >= 0 else ''}%{en_kotu['getiri_yuzde']})",
+    ])
+    return "\n".join(satirlar)
+
+
+async def haftalik_performans_raporu_gonder():
+    """Her Pazar saat 20:00 TR'de haftalık kâr ve strateji raporunu Telegram'a gönderir."""
+    try:
+        with db_baglan() as db:
+            profiller = db.fetchall("SELECT ad, telegram_chat_id FROM profiller")
+        gonderilen_chatler: set[str] = set()
+        for p in profiller:
+            chat_id = (p.get("telegram_chat_id") or "").strip() or (TELEGRAM_CHAT_ID if p["ad"] == VARSAYILAN_PROFIL else "")
+            if not chat_id or chat_id in gonderilen_chatler:
+                continue
+            gonderilen_chatler.add(chat_id)
+            rapor = haftalik_rapor_olustur(p["ad"])
+            await telegram_direkt_mesaj_gonder(rapor, chat_id=chat_id, klavye_goster=True)
+    except Exception as e:
+        logger.error("Haftalık performans raporu gönderilirken hata: %s", e)
+
+
 async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
     """Tüm profillerin pozisyonlarını kontrol eder ve her kullanıcının kendi Telegram'ına atar."""
     pozisyonlar = pozisyonlari_yukle(profil=None)
@@ -2009,6 +2363,30 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
         elif durum == "STOP-LOSS TETİKLENDİ":
             mesaj = f"🛑 <b>STOP-LOSS TETİKLENDİ!</b> ({poz['profil']})\n📌 {poz['sembol']} @ {fiyat} {para} (%{kar_yuzde}{tutar_str})"
             await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_STOP", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
+        elif zengin.get("olu_sermaye"):
+            gun = zengin.get("bekleme_gunu", 5)
+            olu_buton = {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Pozisyonu Kapat", "callback_data": f"SELL:{poz['sembol']}"},
+                        {"text": "🔍 Yeni Dip Fırsatları", "callback_data": "CMD:/dip"},
+                    ]
+                ]
+            }
+            mesaj = (
+                f"💤 <b>ÖLÜ SERMAYE UYARISI!</b> ({poz['profil']})\n"
+                f"📌 <b>Sembol:</b> {poz['sembol']} | ⏳ <b>Bekleme:</b> {gun} gün\n"
+                f"💰 <b>Güncel:</b> {fiyat} {para} ({'+' if (kar_yuzde or 0) >= 0 else ''}%{kar_yuzde}{tutar_str})\n"
+                f"<i>{gun} gündür ±%2 bandında yatay kalıyor. Sermayeyi daha güçlü bir dip fırsatına kaydırmayı değerlendirebilirsin.</i>"
+            )
+            await telegram_ham_mesaj_gonder(
+                poz["sembol"],
+                "POZ_OLU_SERMAYE",
+                mesaj,
+                chat_id=hedef_chat,
+                ozel_butonlar=olu_buton,
+                cooldown_saniye=86400,
+            )
 
 
 async def arka_plan_taramasi():
@@ -2095,6 +2473,14 @@ async def lifespan(app: FastAPI):
         gun_sonu_raporu_gonder,
         trigger=CronTrigger(day_of_week="mon-fri", hour=18, minute=20, timezone=TR_TZ),
         id="gun_sonu_raporu",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        haftalik_performans_raporu_gonder,
+        trigger=CronTrigger(day_of_week="sun", hour=20, minute=0, timezone=TR_TZ),
+        id="haftalik_performans_raporu",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
@@ -2231,7 +2617,7 @@ def sembol_sil(sembol: str, piyasa: str, profil: str = VARSAYILAN_PROFIL, x_prof
 @app.get("/sinyaller")
 def tum_sinyalleri_getir(zaman_dilimi: str = "1h", profil: str = VARSAYILAN_PROFIL):
     sonuclar = tum_sembolleri_tara(zaman_dilimi=zaman_dilimi, profil=profil)
-    return {"toplam": len(sonuclar), "veriler": sonuclar}
+    return {"toplam": len(sonuclar), "veriler": sonuclar, "sektor_ozeti": sektor_dagilimi_hesapla(sonuclar)}
 
 
 @app.get("/firsat-tara")
@@ -2335,7 +2721,30 @@ def pozisyon_ekle(istek: PozisyonIstek, x_profil_pin: str | None = Header(defaul
                 eklenme,
             ),
         )
-    return {"mesaj": f"{sembol} takibe alındı.", "sembol": sembol}
+    sek_ozet = sektor_dagilimi_hesapla(pozisyonlari_yukle(p_ad))
+    return {"mesaj": f"{sembol} takibe alındı.", "sembol": sembol, "sektor_uyarilari": sek_ozet["uyarilar"]}
+
+
+@app.post("/pozisyon-ek-alim")
+def pozisyon_ek_alim(istek: PozisyonEkAlimIstek, x_profil_pin: str | None = Header(default=None)):
+    p_ad = profil_adi_temizle(istek.profil)
+    profil_pin_dogrula(p_ad, x_profil_pin)
+    sembol = istek.sembol.strip().upper()
+    try:
+        sonuc = pozisyon_kademeli_ekle(
+            profil=p_ad,
+            sembol=sembol,
+            ek_fiyat=istek.ek_fiyat,
+            ek_tutar=istek.ek_tutar,
+            hedef_1=istek.hedef_1,
+            hedef_2=istek.hedef_2,
+            stop_loss=istek.stop_loss,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Pozisyon bulunamadı.")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"mesaj": f"{sembol} maliyet ortalaması güncellendi.", **sonuc}
 
 
 @app.delete("/pozisyon-sil")
@@ -2347,3 +2756,39 @@ def pozisyon_sil(sembol: str, profil: str = VARSAYILAN_PROFIL, x_profil_pin: str
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="Pozisyon bulunamadı.")
     return {"mesaj": f"{sembol} pozisyonu kapatıldı."}
+
+
+@app.get("/disa-aktar/csv")
+def disa_aktar_csv(tur: str = "islemler", profil: str = VARSAYILAN_PROFIL):
+    """Kapanan işlemleri veya sinyal geçmişini Excel uyumlu UTF-8 BOM CSV olarak indirir."""
+    p_ad = profil_adi_temizle(profil)
+    buf = io.StringIO()
+    buf.write("\ufeff")  # Excel Türkçe karakter desteği için UTF-8 BOM
+    yazici = csv.writer(buf, delimiter=";")
+
+    with db_baglan() as db:
+        if tur == "sinyaller":
+            yazici.writerow(["Sembol", "Piyasa", "Sinyal", "Skor", "Giriş Fiyatı", "1. Hedef", "Stop-Loss", "RSI", "Durum", "Getiri (%)", "Tarih"])
+            satirlar = db.fetchall("SELECT * FROM sinyal_gecmisi ORDER BY id DESC LIMIT 500")
+            for s in satirlar:
+                yazici.writerow([
+                    s["sembol"], s["piyasa"], s["sinyal"], s.get("skor"), s["giris_fiyati"],
+                    s.get("hedef_1"), s.get("stop_loss"), s.get("rsi"), s["durum"], s.get("getiri_yuzde"), s["zaman"]
+                ])
+            dosya_adi = f"sinyal-gecmisi-{simdi_tr().strftime('%Y%m%d')}.csv"
+        else:
+            yazici.writerow(["Profil", "Sembol", "Piyasa", "Sektör", "Alış Fiyatı", "Satış Fiyatı", "Getiri (%)", "Kâr/Zarar Tutarı", "İşlem Notu", "Kapanış Tarihi"])
+            satirlar = db.fetchall("SELECT * FROM kapanan_islemler WHERE profil = ? ORDER BY id DESC LIMIT 500", (p_ad,))
+            for k in satirlar:
+                yazici.writerow([
+                    k["profil"], k["sembol"], k["piyasa"], sektor_bul(k["sembol"], k["piyasa"]),
+                    k["alis_fiyati"], k["satis_fiyati"], k["getiri_yuzde"], k.get("kar_tutari"),
+                    k.get("not_metni") or "Tam Satış", k["kapanis_zamani"]
+                ])
+            dosya_adi = f"kar-defteri-{p_ad}-{simdi_tr().strftime('%Y%m%d')}.csv"
+
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{dosya_adi}"'},
+    )
