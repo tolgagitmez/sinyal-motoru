@@ -3,72 +3,115 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Borsa &amp; Kripto Sinyal Paneli</title>
+    <title>Borsa &amp; Kripto Akıllı Sinyal Motoru</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
-        body { background-color: #0f172a; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
+        body { background-color: #0b1120; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
     </style>
 </head>
 <body class="min-h-screen p-4 md:p-8">
 
-    <div class="max-w-6xl mx-auto">
+    <div class="max-w-7xl mx-auto">
         <!-- Üst Başlık ve Kontroller -->
-        <header class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-6 border-b border-slate-800 pb-6">
+        <header class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6 border-b border-slate-800 pb-6">
             <div>
-                <h1 class="text-2xl md:text-3xl font-bold text-white flex items-center gap-2">
+                <h1 class="text-2xl md:text-3xl font-bold text-white flex items-center gap-2.5">
                     <span class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
-                    Canlı Sinyal Motoru
+                    Akıllı Dip &amp; Hedef Motoru
                 </h1>
                 <p id="sonGuncelleme" class="text-slate-400 text-sm mt-1">Veriler yükleniyor...</p>
             </div>
 
-            <div class="flex flex-wrap items-center gap-3 w-full md:w-auto">
-                <select id="zamanDilimi" onchange="verileriCek()" class="bg-slate-800 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-blue-500">
+            <div class="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+                <select id="zamanDilimi" onchange="aktifSekmeyiYenile(true)" class="bg-slate-800 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none focus:border-blue-500">
                     <option value="15m">15 Dakika</option>
                     <option value="1h" selected>1 Saat</option>
                     <option value="4h">4 Saat</option>
                     <option value="1d">1 Gün</option>
                 </select>
 
-                <!-- Sesli Uyarı Aç/Kapa Butonu -->
-                <button onclick="sesliUyariDegistir()" id="sesBtn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3.5 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5" title="Yeni GÜÇLÜ AL / GÜÇLÜ SAT sinyallerinde sesli uyarı">
+                <button onclick="sesliUyariDegistir()" id="sesBtn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3.5 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5" title="Yeni GÜÇLÜ AL / GÜÇLÜ SAT veya Hedef uyarısında ses çal">
                     <span id="sesIkon">🔇</span>
-                    <span id="sesMetin">Sesli Uyarı: Kapalı</span>
+                    <span id="sesMetin">Ses: Kapalı</span>
                 </button>
 
-                <button onclick="verileriCek()" id="yenileBtn" class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition">
+                <button onclick="aktifSekmeyiYenile(true)" id="yenileBtn" class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition">
                     Yenile
                 </button>
             </div>
         </header>
 
-        <!-- Yeni Sembol Ekleme Çubuğu -->
-        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-6 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
-            <select id="yeniPiyasa" class="bg-slate-800 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none">
-                <option value="Kripto">Kripto (Örn: XRP, DOGE)</option>
-                <option value="Hisse">Hisse (Örn: GARAN.IS, TSLA)</option>
-            </select>
-            <input id="yeniSembol" type="text" placeholder="Sembol yazın (Örn: XRP veya GARAN.IS)..." 
-                onkeypress="if(event.key === 'Enter') sembolEkle()"
-                class="flex-1 bg-slate-800 text-white text-sm rounded-lg px-4 py-2 border border-slate-700 focus:outline-none focus:border-blue-500 uppercase placeholder:normal-case">
-            <button onclick="sembolEkle()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-5 py-2 rounded-lg transition">
-                + Listeye Ekle
+        <!-- Ana Mod Sekmeleri -->
+        <div class="grid grid-cols-3 gap-2 sm:flex sm:gap-3 mb-6 bg-slate-900/80 p-1.5 rounded-2xl border border-slate-800">
+            <button onclick="modDegistir('TAKIP')" id="mod-TAKIP" class="mod-btn flex-1 sm:flex-none bg-blue-600 text-white px-4 py-2.5 rounded-xl text-sm font-semibold transition">
+                📋 Takip Listem
+            </button>
+            <button onclick="modDegistir('FIRSAT')" id="mod-FIRSAT" class="mod-btn flex-1 sm:flex-none text-slate-300 hover:bg-slate-800 px-4 py-2.5 rounded-xl text-sm font-semibold transition">
+                🔍 Fırsat Tarayıcı (BIST &amp; Kripto)
+            </button>
+            <button onclick="modDegistir('POZISYON')" id="mod-POZISYON" class="mod-btn flex-1 sm:flex-none text-slate-300 hover:bg-slate-800 px-4 py-2.5 rounded-xl text-sm font-semibold transition">
+                🎯 Aldıklarım (<span id="pozSayisi">0</span>)
             </button>
         </div>
 
-        <!-- Filtre Sekmeleri -->
-        <div class="flex flex-wrap gap-2 mb-6">
-            <button onclick="filtrele('TUMU')" data-filter="TUMU" class="filtre-btn bg-blue-600 text-white px-4 py-1.5 rounded-full text-sm font-medium transition">Tümü</button>
-            <button onclick="filtrele('Kripto')" data-filter="Kripto" class="filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition">Kripto</button>
-            <button onclick="filtrele('Hisse')" data-filter="Hisse" class="filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition">Hisse Senetleri</button>
-            <button onclick="filtrele('SINYAL')" data-filter="SINYAL" class="filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition">Sadece Al/Sat Sinyalleri</button>
+        <!-- Takip Listem Kontrolleri -->
+        <div id="takipKontroller">
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 mb-5 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+                <select id="yeniPiyasa" class="bg-slate-800 text-white text-sm rounded-lg px-3 py-2 border border-slate-700 focus:outline-none">
+                    <option value="Kripto">Kripto (Örn: XRP, DOGE)</option>
+                    <option value="Hisse">Hisse (Örn: GARAN.IS, TSLA)</option>
+                </select>
+                <input id="yeniSembol" type="text" placeholder="Sembol yazın (Örn: XRP veya GARAN.IS)..."
+                    onkeypress="if(event.key === 'Enter') sembolEkle()"
+                    class="flex-1 bg-slate-800 text-white text-sm rounded-lg px-4 py-2 border border-slate-700 focus:outline-none focus:border-blue-500 uppercase placeholder:normal-case">
+                <button onclick="sembolEkle()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-5 py-2 rounded-lg transition">
+                    + Listeye Ekle
+                </button>
+            </div>
+
+            <div class="flex flex-wrap gap-2 mb-6">
+                <button onclick="filtrele('TUMU')" data-filter="TUMU" class="filtre-btn bg-blue-600 text-white px-4 py-1.5 rounded-full text-sm font-medium transition">Tümü</button>
+                <button onclick="filtrele('Kripto')" data-filter="Kripto" class="filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition">Kripto</button>
+                <button onclick="filtrele('Hisse')" data-filter="Hisse" class="filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition">Hisse Senetleri</button>
+                <button onclick="filtrele('SINYAL')" data-filter="SINYAL" class="filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition">Sadece Al/Sat Sinyalleri</button>
+            </div>
+        </div>
+
+        <!-- Fırsat Tarayıcı Kontrolleri -->
+        <div id="firsatKontroller" class="hidden mb-6">
+            <div class="bg-gradient-to-r from-slate-900 to-slate-900/70 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                    <h2 class="text-base font-bold text-white">Akıllı Dip &amp; Yükseliş Adayı Tarayıcısı</h2>
+                    <p class="text-xs text-slate-400">ATR dinamik hedefler, RSI uyumsuzluğu, üst zaman dilimi trend onayı ve geçmiş başarı karnesiyle 60 varlığı puanlar.</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="firsatKategoriSec('TUMU')" data-cat="TUMU" class="cat-btn bg-blue-600 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold">Tümü (60)</button>
+                    <button onclick="firsatKategoriSec('BIST')" data-cat="BIST" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">BIST 30</button>
+                    <button onclick="firsatKategoriSec('Kripto')" data-cat="Kripto" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">Kripto (20)</button>
+                    <button onclick="firsatKategoriSec('ABD')" data-cat="ABD" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">ABD Borsası</button>
+                </div>
+            </div>
         </div>
 
         <!-- Hata / Bilgi Kutusu -->
         <div id="hataKutusu" class="hidden bg-red-900/40 border border-red-700 text-red-200 p-4 rounded-xl mb-6 text-sm"></div>
 
-        <!-- Sinyal Kartları Grid -->
-        <div id="kartAlani" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></div>
+        <!-- Bugünün Öne Çıkan Fırsatları Özeti -->
+        <div id="ozetKutusu" class="hidden mb-6 bg-emerald-950/20 border border-emerald-800/40 rounded-2xl p-4">
+            <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-bold uppercase tracking-wider text-emerald-400">⭐ En Güçlü Alım / Dip Adayları</span>
+                <span class="text-xs text-slate-400">Skor ve trend onayına göre sıralı</span>
+            </div>
+            <div id="ozetIcerik" class="grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+        </div>
+
+        <!-- Kartlar Alanı -->
+        <div id="kartAlani" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
+
+        <!-- Yasal Bilgilendirme -->
+        <footer class="mt-10 pt-5 border-t border-slate-800/80 text-center text-xs text-slate-500">
+            Bu uygulama teknik analiz göstergelerine (RSI, Bollinger, MACD, ATR, Uyumsuzluk) dayalı bilgilendirme aracıdır; yatırım tavsiyesi değildir.
+        </footer>
     </div>
 
     <!-- TradingView Canlı Grafik Modalı -->
@@ -77,7 +120,7 @@
             <div class="flex justify-between items-center px-5 py-3.5 border-b border-slate-800">
                 <div>
                     <h3 id="grafikBaslik" class="text-lg font-bold text-white">Canlı Grafik</h3>
-                    <p class="text-xs text-slate-400">TradingView Gerçek Zamanlı Grafik</p>
+                    <p class="text-xs text-slate-400">TradingView Gerçek Zamanlı Grafik (RSI &amp; Bollinger Bantları)</p>
                 </div>
                 <button onclick="grafikKapat()" class="text-slate-400 hover:text-white text-2xl leading-none px-2 py-1 rounded-lg hover:bg-slate-800 transition" title="Kapat">&times;</button>
             </div>
@@ -88,21 +131,15 @@
     <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
     <script>
         // --- API ADRESİ YAPILANDIRMASI ---
-        // Canlıya (Render vb.) aldığınızda yalnızca aşağıdaki CANLI_API_URL değerini güncelleyin.
         const YEREL_API_URL = "http://127.0.0.1:8000";
         const CANLI_API_URL = "https://sinyal-motoru.onrender.com";
 
         function apiAdresiniBelirle() {
-            // 1. URL parametresi ile geçici geçersiz kılma (?api=https://...)
             const urlParam = new URLSearchParams(window.location.search).get("api");
             if (urlParam) return urlParam.replace(/\/+$/, "");
-
-            // 2. Harici yapılandırma (window.API_URL) veya tarayıcı kaydı
             if (window.API_URL) return String(window.API_URL).replace(/\/+$/, "");
             const kayitliApi = localStorage.getItem("API_URL");
             if (kayitliApi) return kayitliApi.replace(/\/+$/, "");
-
-            // 3. Yerel çalışma ortamı kontrolü (localhost, 127.0.0.1 veya file://)
             const host = window.location.hostname;
             const yerelMi = !host || host === "localhost" || host === "127.0.0.1";
             return (yerelMi ? YEREL_API_URL : CANLI_API_URL).replace(/\/+$/, "");
@@ -110,10 +147,14 @@
 
         const API_URL = apiAdresiniBelirle();
 
-        let tumVeriler = [];
-        let aktifFiltre = 'TUMU';
+        let aktifMod = "TAKIP";
+        let aktifFiltre = "TUMU";
+        let firsatKategori = "TUMU";
+        let takipVerileri = [];
+        let firsatVerileri = [];
+        let pozisyonVerileri = [];
 
-        // --- SESLİ UYARI YÖNETİMİ (Web Audio API) ---
+        // --- SESLİ UYARI (Web Audio API) ---
         let sesliUyariAktif = localStorage.getItem("sesliUyariAktif") === "true";
         let sesBaglami = null;
         let ilkTaramaTamamlandi = false;
@@ -126,11 +167,11 @@
 
             if (sesliUyariAktif) {
                 ikon.textContent = "🔊";
-                metin.textContent = "Sesli Uyarı: Açık";
+                metin.textContent = "Ses: Açık";
                 btn.className = "bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-sm font-medium px-3.5 py-2 rounded-lg border border-emerald-500/50 transition flex items-center gap-1.5";
             } else {
                 ikon.textContent = "🔇";
-                metin.textContent = "Sesli Uyarı: Kapalı";
+                metin.textContent = "Ses: Kapalı";
                 btn.className = "bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium px-3.5 py-2 rounded-lg border border-slate-700 transition flex items-center gap-1.5";
             }
         }
@@ -138,12 +179,8 @@
         function sesBaglaminiHazirla() {
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
             if (!AudioCtx) return null;
-            if (!sesBaglami) {
-                sesBaglami = new AudioCtx();
-            }
-            if (sesBaglami.state === "suspended") {
-                sesBaglami.resume();
-            }
+            if (!sesBaglami) sesBaglami = new AudioCtx();
+            if (sesBaglami.state === "suspended") sesBaglami.resume();
             return sesBaglami;
         }
 
@@ -151,24 +188,18 @@
             try {
                 const ctx = sesBaglaminiHazirla();
                 if (!ctx) return;
-
-                // AL için yükselen çift nota, SAT için alçalan çift nota
                 const notalar = tur === "SAT" ? [784, 523.25] : [587.33, 880];
                 const baslangic = ctx.currentTime;
-
                 notalar.forEach((frekans, i) => {
                     const osc = ctx.createOscillator();
                     const gain = ctx.createGain();
                     osc.type = "sine";
                     osc.frequency.setValueAtTime(frekans, baslangic + i * 0.16);
-
                     gain.gain.setValueAtTime(0.001, baslangic + i * 0.16);
                     gain.gain.exponentialRampToValueAtTime(0.18, baslangic + i * 0.16 + 0.02);
                     gain.gain.exponentialRampToValueAtTime(0.001, baslangic + i * 0.16 + 0.25);
-
                     osc.connect(gain);
                     gain.connect(ctx.destination);
-
                     osc.start(baslangic + i * 0.16);
                     osc.stop(baslangic + i * 0.16 + 0.26);
                 });
@@ -181,11 +212,7 @@
             sesliUyariAktif = !sesliUyariAktif;
             localStorage.setItem("sesliUyariAktif", String(sesliUyariAktif));
             sesButonunuGuncelle();
-
-            if (sesliUyariAktif) {
-                // Tarayıcı ses iznini etkinleştirmek için kısa onay sesi çal
-                uyariSesiCal("AL");
-            }
+            if (sesliUyariAktif) uyariSesiCal("AL");
         }
 
         function yeniGucluSinyalleriKontrolEt(veriler) {
@@ -196,60 +223,147 @@
                 if (item.hata || !item.sinyal) return;
                 const gucluAl = item.sinyal.includes("GÜÇLÜ AL");
                 const gucluSat = item.sinyal.includes("GÜÇLÜ SAT");
-
                 if (gucluAl || gucluSat) {
                     const anahtar = `${item.sembol}|${item.sinyal}`;
                     guncelGucluSinyaller.add(anahtar);
-
                     if (ilkTaramaTamamlandi && !oncekiGucluSinyaller.has(anahtar)) {
                         yeniSinyalTuru = gucluAl ? "AL" : "SAT";
                     }
                 }
             });
 
-            if (sesliUyariAktif && yeniSinyalTuru) {
-                uyariSesiCal(yeniSinyalTuru);
-            }
-
+            if (sesliUyariAktif && yeniSinyalTuru) uyariSesiCal(yeniSinyalTuru);
             oncekiGucluSinyaller = guncelGucluSinyaller;
             ilkTaramaTamamlandi = true;
         }
 
-        // --- VERİ ÇEKME VE YÖNETİM ---
+        // --- MOD & VERİ YÖNETİMİ ---
+        function modDegistir(mod) {
+            aktifMod = mod;
+            document.querySelectorAll(".mod-btn").forEach(btn => {
+                const secili = btn.id === `mod-${mod}`;
+                btn.className = secili
+                    ? "mod-btn flex-1 sm:flex-none bg-blue-600 text-white px-4 py-2.5 rounded-xl text-sm font-semibold transition"
+                    : "mod-btn flex-1 sm:flex-none text-slate-300 hover:bg-slate-800 px-4 py-2.5 rounded-xl text-sm font-semibold transition";
+            });
+
+            document.getElementById("takipKontroller").classList.toggle("hidden", mod !== "TAKIP");
+            document.getElementById("firsatKontroller").classList.toggle("hidden", mod !== "FIRSAT");
+            aktifSekmeyiYenile(false);
+        }
+
+        function firsatKategoriSec(kat) {
+            firsatKategori = kat;
+            document.querySelectorAll(".cat-btn").forEach(btn => {
+                btn.className = btn.dataset.cat === kat
+                    ? "cat-btn bg-blue-600 text-white px-3.5 py-1.5 rounded-lg text-xs font-semibold"
+                    : "cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold";
+            });
+            firsatlariCek(false);
+        }
+
+        function aktifSekmeyiYenile(zorla = false) {
+            if (aktifMod === "TAKIP") verileriCek();
+            else if (aktifMod === "FIRSAT") firsatlariCek(zorla);
+            else pozisyonlariCek();
+        }
+
         async function verileriCek() {
-            const btn = document.getElementById('yenileBtn');
-            const hataKutusu = document.getElementById('hataKutusu');
-            const zamanDilimi = document.getElementById('zamanDilimi').value;
+            const btn = document.getElementById("yenileBtn");
+            const hataKutusu = document.getElementById("hataKutusu");
+            const zamanDilimi = document.getElementById("zamanDilimi").value;
 
             btn.disabled = true;
-            btn.innerText = 'Taranıyor...';
-            hataKutusu.classList.add('hidden');
+            btn.innerText = "Taranıyor...";
+            hataKutusu.classList.add("hidden");
 
             try {
-                const response = await fetch(`${API_URL}/sinyaller?zaman_dilimi=${zamanDilimi}`);
-                if (!response.ok) throw new Error("Sunucudan yanıt alınamadı.");
+                const [res, pozRes] = await Promise.all([
+                    fetch(`${API_URL}/sinyaller?zaman_dilimi=${zamanDilimi}`),
+                    fetch(`${API_URL}/pozisyonlar?zaman_dilimi=${zamanDilimi}`)
+                ]);
+                if (!res.ok) throw new Error("Sunucudan yanıt alınamadı.");
 
-                const data = await response.json();
-                tumVeriler = data.veriler || [];
+                const data = await res.json();
+                takipVerileri = data.veriler || [];
 
-                yeniGucluSinyalleriKontrolEt(tumVeriler);
+                if (pozRes.ok) {
+                    const pozData = await pozRes.json();
+                    pozisyonVerileri = pozData.veriler || [];
+                    document.getElementById("pozSayisi").textContent = pozisyonVerileri.length;
+                }
 
-                const simdi = new Date().toLocaleTimeString('tr-TR');
-                document.getElementById('sonGuncelleme').innerText = `Son tarama: ${simdi} • Otomatik yenileme açık (60 sn)`;
+                yeniGucluSinyalleriKontrolEt(takipVerileri);
+
+                const simdi = new Date().toLocaleTimeString("tr-TR");
+                document.getElementById("sonGuncelleme").innerText = `Son tarama: ${simdi} • Otomatik yenileme açık (60 sn)`;
 
                 ekraniCiz();
             } catch (err) {
-                hataKutusu.innerHTML = `<strong>Bağlantı Hatası:</strong> Sinyal motoruna (${API_URL}) erişilemedi. Sunucunun çalıştığından emin olun. (${err.message})`;
-                hataKutusu.classList.remove('hidden');
+                hataKutusu.innerHTML = `<strong>Bağlantı Hatası:</strong> Sinyal motoruna (${API_URL}) erişilemedi. (${err.message})`;
+                hataKutusu.classList.remove("hidden");
             } finally {
                 btn.disabled = false;
-                btn.innerText = 'Yenile';
+                btn.innerText = "Yenile";
+            }
+        }
+
+        async function firsatlariCek(zorla = false) {
+            const btn = document.getElementById("yenileBtn");
+            const hataKutusu = document.getElementById("hataKutusu");
+            const alan = document.getElementById("kartAlani");
+            const zamanDilimi = document.getElementById("zamanDilimi").value;
+
+            btn.disabled = true;
+            btn.innerText = "Piyasa Taranıyor...";
+            hataKutusu.classList.add("hidden");
+            alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-300 bg-slate-900/50 rounded-2xl border border-slate-800">BIST, ABD ve Kripto piyasaları analiz ediliyor (ATR + Uyumsuzluk + Backtest)...</div>`;
+
+            try {
+                const res = await fetch(`${API_URL}/firsat-tara?kategori=${firsatKategori}&zaman_dilimi=${zamanDilimi}&zorla=${zorla}`);
+                if (!res.ok) throw new Error("Fırsat taraması başarısız.");
+                const data = await res.json();
+                firsatVerileri = data.veriler || [];
+                const simdi = new Date().toLocaleTimeString("tr-TR");
+                document.getElementById("sonGuncelleme").innerText = `Piyasa taraması: ${simdi} • ${firsatVerileri.length} varlık analiz edildi`;
+                ekraniCiz();
+            } catch (err) {
+                hataKutusu.innerHTML = `<strong>Tarama Hatası:</strong> ${err.message}`;
+                hataKutusu.classList.remove("hidden");
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Yenile";
+            }
+        }
+
+        async function pozisyonlariCek() {
+            const btn = document.getElementById("yenileBtn");
+            const hataKutusu = document.getElementById("hataKutusu");
+            const zamanDilimi = document.getElementById("zamanDilimi").value;
+
+            btn.disabled = true;
+            btn.innerText = "Güncelleniyor...";
+            hataKutusu.classList.add("hidden");
+
+            try {
+                const res = await fetch(`${API_URL}/pozisyonlar?zaman_dilimi=${zamanDilimi}`);
+                if (!res.ok) throw new Error("Pozisyonlar alınamadı.");
+                const data = await res.json();
+                pozisyonVerileri = data.veriler || [];
+                document.getElementById("pozSayisi").textContent = pozisyonVerileri.length;
+                ekraniCiz();
+            } catch (err) {
+                hataKutusu.innerHTML = `<strong>Hata:</strong> ${err.message}`;
+                hataKutusu.classList.remove("hidden");
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Yenile";
             }
         }
 
         async function sembolEkle() {
-            const input = document.getElementById('yeniSembol');
-            const piyasa = document.getElementById('yeniPiyasa').value;
+            const input = document.getElementById("yeniSembol");
+            const piyasa = document.getElementById("yeniPiyasa").value;
             const sembol = input.value.trim();
             if (!sembol) return;
 
@@ -261,7 +375,6 @@
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.detail || "Eklenemedi");
-
                 input.value = "";
                 verileriCek();
             } catch (err) {
@@ -282,14 +395,58 @@
             }
         }
 
+        async function pozisyonAl(sembol, piyasa, fiyat, hedef1, hedef2, stopLoss, event) {
+            if (event) event.stopPropagation();
+            const giris = prompt(`${sembol} için alış fiyatını onaylayın veya düzenleyin:`, fiyat);
+            if (giris === null) return;
+            const alisFiyati = parseFloat(giris.replace(",", "."));
+            if (isNaN(alisFiyati) || alisFiyati <= 0) {
+                alert("Geçerli bir alış fiyatı girin.");
+                return;
+            }
+
+            const h1 = hedef1 || Number((alisFiyati * 1.05).toFixed(2));
+            const h2 = hedef2 || Number((alisFiyati * 1.09).toFixed(2));
+            const sl = stopLoss || Number((alisFiyati * 0.96).toFixed(2));
+
+            try {
+                const res = await fetch(`${API_URL}/pozisyon-ekle`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        sembol,
+                        piyasa,
+                        alis_fiyati: alisFiyati,
+                        hedef_1: h1,
+                        hedef_2: h2,
+                        stop_loss: sl,
+                        iz_suren_yuzde: 3.0
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || "Eklenemedi");
+                alert(`${sembol} 'Aldıklarım' listesine eklendi! Hedefe, Stop'a veya İz Süren Stop'a gelince Telegram'dan bildirim alacaksınız.`);
+                pozisyonlariCek();
+            } catch (err) {
+                alert("Hata: " + err.message);
+            }
+        }
+
+        async function pozisyonKapat(sembol, event) {
+            if (event) event.stopPropagation();
+            if (!confirm(`${sembol} pozisyonu kapatılıp listeden çıkarılsın mı?`)) return;
+            try {
+                await fetch(`${API_URL}/pozisyon-sil?sembol=${encodeURIComponent(sembol)}`, { method: "DELETE" });
+                pozisyonlariCek();
+            } catch (err) {
+                alert("Hata: " + err.message);
+            }
+        }
+
         // --- TRADINGVIEW GRAFİK MODALI ---
         function tradingViewSembolu(sembol, piyasa) {
-            if (piyasa === "Kripto") {
-                return `BINANCE:${sembol.replace("/", "")}`;
-            }
-            if (sembol.endsWith(".IS")) {
-                return `BIST:${sembol.replace(".IS", "")}`;
-            }
+            if (piyasa === "Kripto") return `BINANCE:${sembol.replace("/", "")}`;
+            if (sembol.endsWith(".IS")) return `BIST:${sembol.replace(".IS", "")}`;
             return sembol;
         }
 
@@ -323,7 +480,7 @@
                     studies: ["RSI@tv-basicstudies", "BB@tv-basicstudies"]
                 });
             } else {
-                kapsayici.innerHTML = '<div class="flex items-center justify-center h-full text-slate-400 text-sm">TradingView grafiği yüklenemedi. İnternet bağlantınızı kontrol edin.</div>';
+                kapsayici.innerHTML = '<div class="flex items-center justify-center h-full text-slate-400 text-sm">TradingView grafiği yüklenemedi.</div>';
             }
         }
 
@@ -332,114 +489,252 @@
             document.getElementById("tradingviewKapsayici").innerHTML = "";
         }
 
-        document.addEventListener("keydown", (e) => {
-            if (e.key === "Escape") grafikKapat();
-        });
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape") grafikKapat(); });
 
         function filtrele(tip) {
             aktifFiltre = tip;
-            document.querySelectorAll('.filtre-btn').forEach(btn => {
+            document.querySelectorAll(".filtre-btn").forEach(btn => {
                 btn.className = btn.dataset.filter === tip
-                    ? 'filtre-btn bg-blue-600 text-white px-4 py-1.5 rounded-full text-sm font-medium transition'
-                    : 'filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition';
+                    ? "filtre-btn bg-blue-600 text-white px-4 py-1.5 rounded-full text-sm font-medium transition"
+                    : "filtre-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-4 py-1.5 rounded-full text-sm font-medium transition";
             });
             ekraniCiz();
         }
 
         function sinyalStili(sinyal) {
-            if (sinyal.includes('GÜÇLÜ AL')) return { rozet: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50', kenar: 'border-emerald-500/60' };
-            if (sinyal.includes('AL')) return { rozet: 'bg-green-500/20 text-green-400 border-green-500/40', kenar: 'border-green-500/40' };
-            if (sinyal.includes('GÜÇLÜ SAT')) return { rozet: 'bg-rose-500/20 text-rose-400 border-rose-500/50', kenar: 'border-rose-500/60' };
-            if (sinyal.includes('SAT')) return { rozet: 'bg-orange-500/20 text-orange-400 border-orange-500/40', kenar: 'border-orange-500/40' };
-            return { rozet: 'bg-slate-700/50 text-slate-300 border-slate-600', kenar: 'border-slate-800' };
+            if (sinyal.includes("GÜÇLÜ AL")) return { rozet: "bg-emerald-500/20 text-emerald-400 border-emerald-500/50", kenar: "border-emerald-500/60" };
+            if (sinyal.includes("AL")) return { rozet: "bg-green-500/20 text-green-400 border-green-500/40", kenar: "border-green-500/40" };
+            if (sinyal.includes("GÜÇLÜ SAT")) return { rozet: "bg-rose-500/20 text-rose-400 border-rose-500/50", kenar: "border-rose-500/60" };
+            if (sinyal.includes("SAT")) return { rozet: "bg-orange-500/20 text-orange-400 border-orange-500/40", kenar: "border-orange-500/40" };
+            return { rozet: "bg-slate-700/50 text-slate-300 border-slate-600", kenar: "border-slate-800" };
+        }
+
+        function skorRengi(skor) {
+            if (skor >= 75) return "text-emerald-400 bg-emerald-500/15 border-emerald-500/40";
+            if (skor >= 60) return "text-green-400 bg-green-500/15 border-green-500/30";
+            if (skor <= 30) return "text-rose-400 bg-rose-500/15 border-rose-500/40";
+            return "text-slate-300 bg-slate-800 border-slate-700";
+        }
+
+        function ozetKutusuCiz(kaynak) {
+            const kutu = document.getElementById("ozetKutusu");
+            const icerik = document.getElementById("ozetIcerik");
+            const adaylar = kaynak
+                .filter(x => !x.hata && x.skor >= 65 && !x.sinyal.includes("SAT"))
+                .sort((a, b) => b.skor - a.skor)
+                .slice(0, 3);
+
+            if (adaylar.length === 0) {
+                kutu.classList.add("hidden");
+                return;
+            }
+            kutu.classList.remove("hidden");
+            icerik.innerHTML = adaylar.map(item => {
+                const para = item.sembol.endsWith(".IS") ? "₺" : "$";
+                return `
+                    <div onclick="grafikAc('${item.sembol}', '${item.piyasa}')" class="bg-slate-900/90 border border-emerald-700/40 rounded-xl p-3 cursor-pointer hover:border-emerald-500 transition flex justify-between items-center">
+                        <div>
+                            <div class="font-bold text-white text-sm">${item.sembol} <span class="text-xs font-normal text-slate-400">(${item.fiyat} ${para})</span></div>
+                            <div class="text-xs text-emerald-400 mt-0.5">${item.sinyal} • Hedef: ${item.hedef_fiyat} ${para} (+%${item.potansiyel_yuzde || 0})</div>
+                        </div>
+                        <span class="text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">${item.skor}/100</span>
+                    </div>`;
+            }).join("");
+        }
+
+        function kartHtmlOlustur(item, silinebilir) {
+            if (item.hata) {
+                return `
+                    <div class="bg-slate-900 border border-red-900/60 rounded-2xl p-5 flex flex-col justify-between">
+                        <div class="flex justify-between items-start">
+                            <h2 class="text-lg font-bold text-white">${item.sembol}</h2>
+                            ${silinebilir ? `<button onclick="sembolSil('${item.sembol}', '${item.piyasa}', event)" class="text-slate-500 hover:text-rose-400 text-lg leading-none" title="Sil">&times;</button>` : ""}
+                        </div>
+                        <p class="text-xs text-rose-400 mt-3">Veri çekilemedi (${item.hata}).</p>
+                    </div>`;
+            }
+
+            const stil = sinyalStili(item.sinyal);
+            const paraBirimi = item.sembol.endsWith(".IS") ? "₺" : "$";
+            const rsiRenk = item.rsi <= 35 ? "bg-emerald-500" : (item.rsi >= 65 ? "bg-rose-500" : "bg-blue-500");
+            const nedenler = (item.nedenler || []).slice(0, 2).map(n => `<li class="truncate">• ${n}</li>`).join("");
+
+            // Özel zekâ rozetleri (Uyumsuzluk + Üst Trend / Düşen Bıçak + Risk/Ödül)
+            const rozetler = [];
+            if (item.uyumsuzluk === "POZİTİF") rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">⚡ Pozitif Uyumsuzluk</span>`);
+            if (item.uyumsuzluk === "NEGATİF") rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">⚡ Negatif Uyumsuzluk</span>`);
+            if (item.dusen_bicak) rozetler.push(`<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">⚠️ Düşen Bıçak</span>`);
+            else if (item.ust_trend === "YUKARI") rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">↗ MTF Onaylı</span>`);
+            if (item.risk_odul) rozetler.push(`<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">R/R 1:${item.risk_odul}</span>`);
+
+            const bt = item.backtest || {};
+            const backtestHtml = bt.sinyal_sayisi > 0
+                ? `<div class="mt-2 px-2.5 py-1.5 rounded-lg bg-slate-800/70 border border-slate-700/70 flex items-center justify-between text-[11px]">
+                       <span class="text-slate-400">📈 Geçmiş Karne</span>
+                       <span class="font-bold ${bt.basari_orani >= 55 ? "text-emerald-400" : "text-amber-300"}">%${bt.basari_orani} (${bt.basarili}/${bt.sinyal_sayisi}) • Ort. ${bt.ort_getiri >= 0 ? "+" : ""}%${bt.ort_getiri}</span>
+                   </div>`
+                : "";
+
+            const hedefHtml = item.hedef_fiyat ? `
+                <div class="mt-3 pt-3 border-t border-slate-800 grid grid-cols-3 gap-1.5 text-xs">
+                    <div class="bg-emerald-950/40 p-2 rounded-lg border border-emerald-900/50">
+                        <span class="text-slate-400 block text-[10px]">1. Hedef</span>
+                        <span class="text-emerald-400 font-bold">${item.hedef_fiyat} ${paraBirimi}</span>
+                    </div>
+                    <div class="bg-blue-950/40 p-2 rounded-lg border border-blue-900/50">
+                        <span class="text-slate-400 block text-[10px]">2. Hedef</span>
+                        <span class="text-blue-300 font-bold">${item.hedef_2 || "-"} ${paraBirimi}</span>
+                    </div>
+                    <div class="bg-rose-950/40 p-2 rounded-lg border border-rose-900/50">
+                        <span class="text-slate-400 block text-[10px]">Stop (ATR)</span>
+                        <span class="text-rose-400 font-bold">${item.stop_loss} ${paraBirimi}</span>
+                    </div>
+                </div>
+            ` : "";
+
+            return `
+                <div onclick="grafikAc('${item.sembol}', '${item.piyasa}')" class="bg-slate-900 border ${stil.kenar} rounded-2xl p-5 flex flex-col justify-between shadow-lg hover:border-slate-500 transition relative cursor-pointer">
+                    <div>
+                        <div class="flex justify-between items-start mb-2">
+                            <div>
+                                <div class="flex items-center gap-1.5">
+                                    <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">${item.piyasa}</span>
+                                    <span class="text-[11px] font-bold px-1.5 py-0.5 rounded border ${skorRengi(item.skor)}">Skor: ${item.skor}</span>
+                                </div>
+                                <h2 class="text-xl font-bold text-white mt-0.5">${item.sembol}</h2>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-[11px] font-bold px-2.5 py-1 rounded-lg border ${stil.rozet}">${item.sinyal}</span>
+                                ${silinebilir ? `<button onclick="sembolSil('${item.sembol}', '${item.piyasa}', event)" class="text-slate-500 hover:text-rose-400 text-lg leading-none px-1" title="Listeden çıkar">&times;</button>` : ""}
+                            </div>
+                        </div>
+
+                        <div class="flex items-baseline justify-between mb-2">
+                            <div class="text-2xl font-extrabold text-white">
+                                ${item.fiyat} <span class="text-sm font-normal text-slate-400">${paraBirimi}</span>
+                            </div>
+                            ${item.potansiyel_yuzde ? `<span class="text-xs font-semibold text-emerald-400">Hedef: +%${item.potansiyel_yuzde}</span>` : ""}
+                        </div>
+
+                        ${rozetler.length ? `<div class="flex flex-wrap gap-1 mb-2.5">${rozetler.join("")}</div>` : ""}
+
+                        <div class="mb-2">
+                            <div class="flex justify-between text-xs mb-1">
+                                <span class="text-slate-400">RSI (14)</span>
+                                <span class="font-bold text-white">${item.rsi}</span>
+                            </div>
+                            <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                                <div class="${rsiRenk} h-full rounded-full transition-all duration-500" style="width: ${Math.min(item.rsi, 100)}%"></div>
+                            </div>
+                        </div>
+
+                        <ul class="text-[11px] text-slate-400 space-y-0.5">${nedenler}</ul>
+                        ${backtestHtml}
+                    </div>
+
+                    <div>
+                        ${hedefHtml}
+                        <button onclick="pozisyonAl('${item.sembol}', '${item.piyasa}', ${item.fiyat}, ${item.hedef_fiyat || 0}, ${item.hedef_2 || 0}, ${item.stop_loss || 0}, event)"
+                            class="mt-3 w-full bg-slate-800 hover:bg-emerald-600/30 hover:text-emerald-300 hover:border-emerald-500/50 text-slate-200 text-xs font-semibold py-2 rounded-lg border border-slate-700 transition">
+                            🎯 Aldım (Hedef &amp; İz Süren Stop Aç)
+                        </button>
+                    </div>
+                </div>`;
+        }
+
+        function pozisyonKartlariCiz() {
+            const alan = document.getElementById("kartAlani");
+            document.getElementById("ozetKutusu").classList.add("hidden");
+
+            if (pozisyonVerileri.length === 0) {
+                alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Henüz takibe aldığınız bir alım yok. Bir fırsat kartındaki <strong>"🎯 Aldım"</strong> butonuna basarak hedef ve iz süren stop alarmı kurabilirsiniz.</div>`;
+                return;
+            }
+
+            alan.innerHTML = pozisyonVerileri.map(poz => {
+                const para = poz.sembol.endsWith(".IS") ? "₺" : "$";
+                const kar = poz.kar_yuzde !== null ? poz.kar_yuzde : 0;
+                const karRenk = kar >= 0 ? "text-emerald-400" : "text-rose-400";
+                const durumRozet = poz.durum.includes("HEDEF") || poz.durum.includes("KİLİTLE")
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/50"
+                    : (poz.durum.includes("STOP") || poz.durum.includes("SAT")
+                        ? "bg-rose-500/20 text-rose-300 border-rose-500/50"
+                        : "bg-blue-500/20 text-blue-300 border-blue-500/40");
+
+                return `
+                    <div onclick="grafikAc('${poz.sembol}', '${poz.piyasa}')" class="bg-slate-900 border border-slate-700 rounded-2xl p-5 flex flex-col justify-between cursor-pointer hover:border-slate-500 transition">
+                        <div>
+                            <div class="flex justify-between items-start mb-3">
+                                <div>
+                                    <span class="text-xs text-slate-400">Alış: ${poz.alis_fiyati} ${para}</span>
+                                    <h2 class="text-xl font-bold text-white">${poz.sembol}</h2>
+                                </div>
+                                <button onclick="pozisyonKapat('${poz.sembol}', event)" class="text-slate-500 hover:text-rose-400 text-lg leading-none" title="Pozisyonu Kapat">&times;</button>
+                            </div>
+
+                            <div class="flex items-baseline justify-between mb-3">
+                                <div class="text-2xl font-extrabold text-white">${poz.guncel_fiyat ?? "-"} <span class="text-sm font-normal text-slate-400">${para}</span></div>
+                                <div class="text-base font-bold ${karRenk}">${kar >= 0 ? "+" : ""}%${kar}</div>
+                            </div>
+
+                            <div class="text-xs font-bold px-2.5 py-1.5 rounded-lg border text-center mb-3 ${durumRozet}">${poz.durum}</div>
+
+                            <div class="mb-3 px-2.5 py-2 rounded-lg bg-slate-800/70 border border-slate-700/70 flex justify-between text-[11px]">
+                                <span class="text-slate-400">Zirve: <strong class="text-white">${poz.en_yuksek_fiyat} ${para}</strong></span>
+                                <span class="text-amber-300">İz Süren (-%${poz.iz_suren_yuzde}): <strong>${poz.iz_suren_stop} ${para}</strong></span>
+                            </div>
+                        </div>
+
+                        <div class="pt-3 border-t border-slate-800 grid grid-cols-3 gap-1.5 text-xs">
+                            <div class="bg-emerald-950/40 p-2 rounded-lg border border-emerald-900/50">
+                                <span class="text-slate-400 block text-[10px]">1. Hedef</span>
+                                <span class="text-emerald-400 font-bold">${poz.hedef_1} ${para}</span>
+                            </div>
+                            <div class="bg-blue-950/40 p-2 rounded-lg border border-blue-900/50">
+                                <span class="text-slate-400 block text-[10px]">2. Hedef</span>
+                                <span class="text-blue-300 font-bold">${poz.hedef_2 || "-"} ${para}</span>
+                            </div>
+                            <div class="bg-rose-950/40 p-2 rounded-lg border border-rose-900/50">
+                                <span class="text-slate-400 block text-[10px]">Stop-Loss</span>
+                                <span class="text-rose-400 font-bold">${poz.stop_loss} ${para}</span>
+                            </div>
+                        </div>
+                    </div>`;
+            }).join("");
         }
 
         function ekraniCiz() {
-            const alan = document.getElementById('kartAlani');
-            alan.innerHTML = '';
+            if (aktifMod === "POZISYON") {
+                pozisyonKartlariCiz();
+                return;
+            }
 
-            const suzulmus = tumVeriler.filter(item => {
-                if (aktifFiltre === 'TUMU') return true;
-                if (aktifFiltre === 'SINYAL') return !item.hata && item.sinyal !== 'NÖTR';
-                return item.piyasa === aktifFiltre;
-            });
+            const alan = document.getElementById("kartAlani");
+            const kaynak = aktifMod === "FIRSAT" ? firsatVerileri : takipVerileri;
+            ozetKutusuCiz(kaynak);
+
+            const suzulmus = aktifMod === "FIRSAT"
+                ? kaynak
+                : kaynak.filter(item => {
+                    if (aktifFiltre === "TUMU") return true;
+                    if (aktifFiltre === "SINYAL") return !item.hata && item.sinyal !== "NÖTR";
+                    return item.piyasa === aktifFiltre;
+                });
 
             if (suzulmus.length === 0) {
                 alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-xl border border-slate-800">Bu filtreye uygun sinyal bulunamadı.</div>`;
                 return;
             }
 
-            suzulmus.forEach(item => {
-                if (item.hata) {
-                    alan.innerHTML += `
-                        <div class="bg-slate-900 border border-red-900/60 rounded-2xl p-5 flex flex-col justify-between">
-                            <div class="flex justify-between items-start">
-                                <h2 class="text-lg font-bold text-white">${item.sembol}</h2>
-                                <button onclick="sembolSil('${item.sembol}', '${item.piyasa}', event)" class="text-slate-500 hover:text-rose-400 text-lg leading-none" title="Sil">&times;</button>
-                            </div>
-                            <p class="text-xs text-rose-400 mt-3">Veri çekilemedi (Sembol adını kontrol edin).</p>
-                        </div>`;
-                    return;
-                }
-
-                const stil = sinyalStili(item.sinyal);
-                const paraBirimi = item.sembol.endsWith('.IS') ? '₺' : '$';
-                const rsiRenk = item.rsi <= 35 ? 'bg-emerald-500' : (item.rsi >= 65 ? 'bg-rose-500' : 'bg-blue-500');
-
-                const hedefHtml = item.hedef_fiyat ? `
-                    <div class="mt-3 pt-3 border-t border-slate-800 grid grid-cols-2 gap-2 text-xs">
-                        <div class="bg-emerald-950/40 p-2 rounded-lg border border-emerald-900/50">
-                            <span class="text-slate-400 block">Hedef (Kâr Al)</span>
-                            <span class="text-emerald-400 font-bold text-sm">${item.hedef_fiyat} ${paraBirimi}</span>
-                        </div>
-                        <div class="bg-rose-950/40 p-2 rounded-lg border border-rose-900/50">
-                            <span class="text-slate-400 block">Stop-Loss</span>
-                            <span class="text-rose-400 font-bold text-sm">${item.stop_loss} ${paraBirimi}</span>
-                        </div>
-                    </div>
-                ` : '';
-
-                alan.innerHTML += `
-                    <div onclick="grafikAc('${item.sembol}', '${item.piyasa}')" class="bg-slate-900 border ${stil.kenar} rounded-2xl p-5 flex flex-col justify-between shadow-lg hover:border-slate-500 transition relative group cursor-pointer">
-                        <div>
-                            <div class="flex justify-between items-start mb-3">
-                                <div>
-                                    <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">${item.piyasa}</span>
-                                    <h2 class="text-xl font-bold text-white">${item.sembol}</h2>
-                                </div>
-                                <div class="flex items-center gap-2">
-                                    <span class="text-xs font-bold px-2.5 py-1 rounded-lg border ${stil.rozet}">
-                                        ${item.sinyal}
-                                    </span>
-                                    <button onclick="sembolSil('${item.sembol}', '${item.piyasa}', event)" class="text-slate-500 hover:text-rose-400 text-lg leading-none px-1" title="Listeden çıkar">&times;</button>
-                                </div>
-                            </div>
-
-                            <div class="text-2xl font-extrabold text-white mb-4">
-                                ${item.fiyat} <span class="text-base font-normal text-slate-400">${paraBirimi}</span>
-                            </div>
-
-                            <div class="mb-2">
-                                <div class="flex justify-between text-xs mb-1">
-                                    <span class="text-slate-400">RSI (14)</span>
-                                    <span class="font-bold text-white">${item.rsi}</span>
-                                </div>
-                                <div class="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-                                    <div class="${rsiRenk} h-full rounded-full transition-all duration-500" style="width: ${Math.min(item.rsi, 100)}%"></div>
-                                </div>
-                            </div>
-                        </div>
-
-                        ${hedefHtml}
-                    </div>
-                `;
-            });
+            alan.innerHTML = suzulmus.map(item => kartHtmlOlustur(item, aktifMod === "TAKIP")).join("");
         }
 
-        // Başlangıç ayarları
         sesButonunuGuncelle();
         verileriCek();
-        setInterval(verileriCek, 60000);
+        setInterval(() => {
+            if (aktifMod === "TAKIP") verileriCek();
+            else if (aktifMod === "POZISYON") pozisyonlariCek();
+        }, 60000);
     </script>
 </body>
 </html>
