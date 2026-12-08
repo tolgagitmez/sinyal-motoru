@@ -2792,3 +2792,29 @@ def disa_aktar_csv(tur: str = "islemler", profil: str = VARSAYILAN_PROFIL):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{dosya_adi}"'},
     )
+
+
+@app.post("/test-bildirim")
+async def test_bildirimi_gonder(profil: str = VARSAYILAN_PROFIL, x_profil_pin: str | None = Header(default=None)):
+    """Seçili profilin Telegram hesabına anlık bağlantı testi mesajı gönderir."""
+    p_ad = profil_adi_temizle(profil)
+    profil_pin_dogrula(p_ad, x_profil_pin)
+    hedef_chat = profil_chat_id_bul(p_ad)
+    if not TELEGRAM_BOT_TOKEN or not hedef_chat:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{p_ad}' profili için Telegram botu veya Chat ID tanımlı değil.",
+        )
+    mesaj = (
+        f"🔔 <b>TEST BİLDİRİMİ BAŞARILI!</b>\n"
+        f"👤 <b>Profil:</b> {p_ad}\n"
+        f"✅ Telegram bağlantın aktif. Güçlü dip, tavan ve satış alarmları bu sohbete anında düşecek.\n"
+        f"🕒 <b>Saat (TR):</b> {simdi_tr().strftime('%H:%M:%S')}"
+    )
+    ok = await telegram_direkt_mesaj_gonder(mesaj, chat_id=hedef_chat, klavye_goster=True)
+    if not ok:
+        raise HTTPException(
+            status_code=502,
+            detail="Telegram mesajı gönderilemedi. Botu /start ile başlattığından ve Chat ID'nin doğru olduğundan emin ol.",
+        )
+    return {"mesaj": f"'{p_ad}' profiline test bildirimi gönderildi!", "profil": p_ad}

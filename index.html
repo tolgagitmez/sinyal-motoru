@@ -50,6 +50,11 @@
                     <span id="sesMetin">Ses: Kapalı</span>
                 </button>
 
+                <button onclick="testBildirimiGonder()" id="testBildirimBtn" class="bg-slate-800 hover:bg-slate-700 text-emerald-300 text-sm font-medium px-3 py-2 rounded-lg border border-emerald-500/40 transition flex items-center gap-1.5" title="Aktif profilin Telegram hesabına test bildirimi gönder">
+                    <span>🔔</span>
+                    <span>Test Bildirimi</span>
+                </button>
+
                 <button onclick="aktifSekmeyiYenile(true)" id="yenileBtn" class="bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg transition">
                     Yenile
                 </button>
@@ -576,6 +581,26 @@
                     osc.stop(baslangic + i * 0.16 + 0.26);
                 });
             } catch (err) {}
+        }
+
+        async function testBildirimiGonder() {
+            pinGerekirseIste(aktifProfil);
+            const btn = document.getElementById("testBildirimBtn");
+            const eskiHtml = btn ? btn.innerHTML : "";
+            if (btn) { btn.disabled = true; btn.innerHTML = "<span>⏳</span><span>Gönderiliyor...</span>"; }
+            try {
+                const res = await fetch(`${API_URL}/test-bildirim?profil=${encodeURIComponent(aktifProfil)}`, {
+                    method: "POST",
+                    headers: profilBasliklari()
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || "Gönderilemedi");
+                alert("✅ " + data.mesaj);
+            } catch (err) {
+                alert("⚠️ " + err.message);
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerHTML = eskiHtml; }
+            }
         }
 
         function sesliUyariDegistir() {
