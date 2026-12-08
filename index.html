@@ -96,8 +96,8 @@
             </div>
         </div>
 
-        <!-- Fırsat Tarayıcı Kontrolleri -->
-        <div id="firsatKontroller" class="hidden mb-6">
+        <!-- Fırsat Tarayıcı Kontrolleri (Kategori + Arama + Sıralama) -->
+        <div id="firsatKontroller" class="hidden mb-6 space-y-3">
             <div class="bg-gradient-to-r from-slate-900 to-slate-900/70 border border-slate-800 rounded-2xl p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
                     <h2 class="text-base font-bold text-white">Akıllı Dip &amp; Yükseliş Adayı Tarayıcısı</h2>
@@ -110,7 +110,25 @@
                     <button onclick="firsatKategoriSec('ABD')" data-cat="ABD" class="cat-btn bg-slate-800 text-slate-300 hover:bg-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-semibold">ABD Borsası</button>
                 </div>
             </div>
+
+            <div class="flex flex-col sm:flex-row gap-2.5">
+                <input id="firsatArama" type="text" oninput="ekraniCiz()" placeholder="Sembol ara (Örn: THYAO, BTC, NVDA)..." class="flex-1 bg-slate-900 text-white text-sm rounded-xl px-4 py-2 border border-slate-800 focus:outline-none focus:border-blue-500">
+                <select id="firsatSiralama" onchange="ekraniCiz()" class="bg-slate-900 text-white text-sm rounded-xl px-3.5 py-2 border border-slate-800 focus:outline-none focus:border-blue-500">
+                    <option value="SKOR">Sırala: Fırsat Skoru (Yüksek → Düşük)</option>
+                    <option value="RSI">Sırala: RSI (En Dip → Tepe)</option>
+                    <option value="POTANSIYEL">Sırala: Hedef Getiri (Yüksek → Düşük)</option>
+                </select>
+            </div>
         </div>
+
+        <!-- Aktif Özel Fiyat Alarmları Şeridi -->
+        <div id="alarmSeridi" class="hidden mb-5 bg-slate-900/90 border border-amber-800/40 rounded-2xl p-3.5">
+            <div class="text-xs font-bold text-amber-300 mb-2">🔔 Aktif Özel Fiyat Alarmlarım (Telegram Bildirimli)</div>
+            <div id="alarmListesi" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <!-- Toplam Portföy Özeti (Aldıklarım sekmesi) -->
+        <div id="portfoyOzet" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6"></div>
 
         <!-- Sinyal Geçmişi Performans Özeti -->
         <div id="gecmisOzet" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6"></div>
@@ -233,6 +251,7 @@
         let takipVerileri = [];
         let firsatVerileri = [];
         let pozisyonVerileri = [];
+        let alarmVerileri = [];
         let gecmisVerisi = { ozet: {}, veriler: [] };
         let seciliPozTaslak = null;
 
@@ -272,6 +291,72 @@
                 document.getElementById("piyasaSeridi").classList.remove("hidden");
             } catch (err) {
                 console.warn("Piyasa özeti alınamadı:", err);
+            }
+        }
+
+        // --- ÖZEL FİYAT ALARMLARI ---
+        async function alarmlariCek() {
+            try {
+                const res = await fetch(`${API_URL}/alarmlar`);
+                if (!res.ok) return;
+                const d = await res.json();
+                alarmVerileri = d.veriler || [];
+                alarmSeridiniCiz();
+            } catch (err) {
+                console.warn("Alarmlar alınamadı:", err);
+            }
+        }
+
+        function alarmSeridiniCiz() {
+            const serit = document.getElementById("alarmSeridi");
+            const liste = document.getElementById("alarmListesi");
+            if (!alarmVerileri.length) {
+                serit.classList.add("hidden");
+                return;
+            }
+            serit.classList.remove("hidden");
+            liste.innerHTML = alarmVerileri.map(a => {
+                const para = a.sembol.endsWith(".IS") ? "₺" : "$";
+                const ikon = a.yon === "USTUNDE" ? "⬆️" : "⬇️";
+                return `
+                    <span class="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200">
+                        ${ikon} <strong>${a.sembol}</strong> ${a.hedef_fiyat} ${para}
+                        <button onclick="alarmSil(${a.id})" class="text-slate-400 hover:text-rose-400 ml-1" title="Alarmı Sil">&times;</button>
+                    </span>`;
+            }).join("");
+        }
+
+        async function alarmKur(sembol, piyasa, guncelFiyat, event) {
+            if (event) event.stopPropagation();
+            const para = sembol.endsWith(".IS") ? "₺" : "$";
+            const giris = prompt(`${sembol} için hedef alarm fiyatı girin (Güncel: ${guncelFiyat} ${para}):`, guncelFiyat);
+            if (giris === null) return;
+            const hedef = parseFloat(giris.replace(",", "."));
+            if (isNaN(hedef) || hedef <= 0) {
+                alert("Geçerli bir fiyat girin.");
+                return;
+            }
+            const yon = hedef >= guncelFiyat ? "USTUNDE" : "ALTINDA";
+            try {
+                const res = await fetch(`${API_URL}/alarm-ekle`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ sembol, piyasa, hedef_fiyat: hedef, yon })
+                });
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.detail || "Alarm kurulamadı");
+                alarmlariCek();
+            } catch (err) {
+                alert("Hata: " + err.message);
+            }
+        }
+
+        async function alarmSil(alarmId) {
+            try {
+                await fetch(`${API_URL}/alarm-sil?alarm_id=${alarmId}`, { method: "DELETE" });
+                alarmlariCek();
+            } catch (err) {
+                alert("Hata: " + err.message);
             }
         }
 
@@ -460,6 +545,7 @@
 
             document.getElementById("takipKontroller").classList.toggle("hidden", mod !== "TAKIP");
             document.getElementById("firsatKontroller").classList.toggle("hidden", mod !== "FIRSAT");
+            document.getElementById("portfoyOzet").classList.toggle("hidden", mod !== "POZISYON");
             document.getElementById("gecmisOzet").classList.toggle("hidden", mod !== "GECMIS");
             aktifSekmeyiYenile(false);
         }
@@ -476,6 +562,7 @@
 
         function aktifSekmeyiYenile(zorla = false) {
             if (zorla) piyasaOzetiniCek(true);
+            alarmlariCek();
             if (aktifMod === "TAKIP") verileriCek();
             else if (aktifMod === "FIRSAT") firsatlariCek(zorla);
             else if (aktifMod === "POZISYON") pozisyonlariCek();
@@ -836,17 +923,81 @@
 
                     <div>
                         ${hedefHtml}
-                        <button onclick="pozModalAc('${item.sembol}', '${item.piyasa}', ${item.fiyat}, ${item.hedef_fiyat || 0}, ${item.hedef_2 || 0}, ${item.stop_loss || 0}, event)"
-                            class="mt-3 w-full bg-slate-800 hover:bg-emerald-600/30 hover:text-emerald-300 hover:border-emerald-500/50 text-slate-200 text-xs font-semibold py-2 rounded-lg border border-slate-700 transition">
-                            🎯 Aldım (Kâr/Risk &amp; Alarm Kur)
-                        </button>
+                        <div class="mt-3 flex gap-1.5">
+                            <button onclick="pozModalAc('${item.sembol}', '${item.piyasa}', ${item.fiyat}, ${item.hedef_fiyat || 0}, ${item.hedef_2 || 0}, ${item.stop_loss || 0}, event)"
+                                class="flex-1 bg-slate-800 hover:bg-emerald-600/30 hover:text-emerald-300 hover:border-emerald-500/50 text-slate-200 text-xs font-semibold py-2 rounded-lg border border-slate-700 transition">
+                                🎯 Aldım
+                            </button>
+                            <button onclick="alarmKur('${item.sembol}', '${item.piyasa}', ${item.fiyat}, event)"
+                                class="bg-slate-800 hover:bg-amber-600/30 hover:text-amber-300 hover:border-amber-500/50 text-slate-200 text-xs font-semibold px-3 py-2 rounded-lg border border-slate-700 transition" title="Özel Fiyat Alarmı Kur">
+                                🔔 Alarm
+                            </button>
+                        </div>
                     </div>
                 </div>`;
+        }
+
+        function portfoyOzetiniCiz() {
+            const ozetEl = document.getElementById("portfoyOzet");
+            let tlYatirim = 0, tlKar = 0, usdYatirim = 0, usdKar = 0;
+
+            pozisyonVerileri.forEach(p => {
+                if (!p.yatirim_tutari) return;
+                if (p.sembol.endsWith(".IS")) {
+                    tlYatirim += Number(p.yatirim_tutari);
+                    tlKar += Number(p.kar_tutari || 0);
+                } else {
+                    usdYatirim += Number(p.yatirim_tutari);
+                    usdKar += Number(p.kar_tutari || 0);
+                }
+            });
+
+            if (tlYatirim === 0 && usdYatirim === 0) {
+                ozetEl.classList.add("hidden");
+                return;
+            }
+            ozetEl.classList.remove("hidden");
+
+            const kartlar = [];
+            if (tlYatirim > 0) {
+                const y = (tlKar / tlYatirim) * 100;
+                const r = tlKar >= 0 ? "text-emerald-400" : "text-rose-400";
+                kartlar.push(`
+                    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex justify-between items-center">
+                        <div>
+                            <div class="text-xs text-slate-400">🇹🇷 BIST Portföy Toplamı</div>
+                            <div class="text-xl font-extrabold text-white mt-0.5">${(tlYatirim + tlKar).toFixed(2)} ₺</div>
+                            <div class="text-xs text-slate-500">Anapara: ${tlYatirim.toFixed(0)} ₺</div>
+                        </div>
+                        <div class="text-right">
+                            <div class="text-base font-bold ${r}">${tlKar >= 0 ? "+" : ""}${tlKar.toFixed(2)} ₺</div>
+                            <div class="text-xs font-semibold ${r}">${y >= 0 ? "+" : ""}%${y.toFixed(2)}</div>
+                        </div>
+                    </div>`);
+            }
+            if (usdYatirim > 0) {
+                const y = (usdKar / usdYatirim) * 100;
+                const r = usdKar >= 0 ? "text-emerald-400" : "text-rose-400";
+                kartlar.push(`
+                    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex justify-between items-center">
+                        <div>
+                            <div class="text-xs text-slate-400">💵 Kripto &amp; ABD Portföy Toplamı</div>
+                            <div class="text-xl font-extrabold text-white mt-0.5">${(usdYatirim + usdKar).toFixed(2)} $</div>
+                            <div class="text-xs text-slate-500">Anapara: ${usdYatirim.toFixed(0)} $</div>
+                        </div>
+                        <div class="text-right">
+                            <div class="text-base font-bold ${r}">${usdKar >= 0 ? "+" : ""}${usdKar.toFixed(2)} $</div>
+                            <div class="text-xs font-semibold ${r}">${y >= 0 ? "+" : ""}%${y.toFixed(2)}</div>
+                        </div>
+                    </div>`);
+            }
+            ozetEl.innerHTML = kartlar.join("");
         }
 
         function pozisyonKartlariCiz() {
             const alan = document.getElementById("kartAlani");
             document.getElementById("ozetKutusu").classList.add("hidden");
+            portfoyOzetiniCiz();
 
             if (pozisyonVerileri.length === 0) {
                 alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Henüz takibe aldığınız bir alım yok. Bir fırsat kartındaki <strong>"🎯 Aldım"</strong> butonuna basarak bütçenize göre kâr/risk ve iz süren stop alarmı kurabilirsiniz.</div>`;
@@ -997,13 +1148,28 @@
             const kaynak = aktifMod === "FIRSAT" ? firsatVerileri : takipVerileri;
             ozetKutusuCiz(kaynak);
 
-            const suzulmus = aktifMod === "FIRSAT"
-                ? kaynak
+            let suzulmus = aktifMod === "FIRSAT"
+                ? [...kaynak]
                 : kaynak.filter(item => {
                     if (aktifFiltre === "TUMU") return true;
                     if (aktifFiltre === "SINYAL") return !item.hata && item.sinyal !== "NÖTR";
                     return item.piyasa === aktifFiltre;
                 });
+
+            if (aktifMod === "FIRSAT") {
+                const arama = (document.getElementById("firsatArama").value || "").trim().toUpperCase();
+                if (arama) {
+                    suzulmus = suzulmus.filter(item => item.sembol.toUpperCase().includes(arama));
+                }
+                const siralama = document.getElementById("firsatSiralama").value;
+                if (siralama === "RSI") {
+                    suzulmus.sort((a, b) => (a.rsi ?? 999) - (b.rsi ?? 999));
+                } else if (siralama === "POTANSIYEL") {
+                    suzulmus.sort((a, b) => (b.potansiyel_yuzde ?? -999) - (a.potansiyel_yuzde ?? -999));
+                } else {
+                    suzulmus.sort((a, b) => (b.skor ?? 0) - (a.skor ?? 0));
+                }
+            }
 
             if (suzulmus.length === 0) {
                 alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-xl border border-slate-800">Bu filtreye uygun sinyal bulunamadı.</div>`;
@@ -1015,9 +1181,11 @@
 
         sesButonunuGuncelle();
         piyasaOzetiniCek(false);
+        alarmlariCek();
         verileriCek();
         setInterval(() => {
             piyasaOzetiniCek(false);
+            alarmlariCek();
             if (aktifMod === "TAKIP") verileriCek();
             else if (aktifMod === "POZISYON") pozisyonlariCek();
             else if (aktifMod === "GECMIS") gecmisiCek();
