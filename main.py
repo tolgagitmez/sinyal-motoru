@@ -1068,6 +1068,7 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame) -> dict:
         "sembol": sembol,
         "piyasa": piyasa,
         "fiyat": fiyat,
+        "gunluk_degisim": round(((ham_fiyat - float(df["close"].iloc[-2])) / float(df["close"].iloc[-2])) * 100, 2) if len(df) >= 2 and float(df["close"].iloc[-2]) > 0 else 0.0,
         "rsi": rsi,
         "atr": round(atr, basamak),
         "skor": skor,
@@ -1204,14 +1205,19 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
 
 
 async def telegram_direkt_mesaj_gonder(
-    html_metin: str, chat_id: str | None = None, klavye_goster: bool = False
+    html_metin: str,
+    chat_id: str | None = None,
+    klavye_goster: bool = False,
+    ozel_butonlar: dict | None = None,
 ) -> bool:
     hedef_chat = chat_id or TELEGRAM_CHAT_ID
     if not TELEGRAM_BOT_TOKEN or not hedef_chat:
         return False
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {"chat_id": hedef_chat, "text": html_metin, "parse_mode": "HTML"}
-    if klavye_goster:
+    if ozel_butonlar is not None:
+        payload["reply_markup"] = ozel_butonlar
+    elif klavye_goster:
         payload["reply_markup"] = TELEGRAM_INLINE_BUTONLAR
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -1237,13 +1243,21 @@ async def telegram_komut_menusunu_kaydet():
         logger.warning("Telegram komut menüsü kaydedilemedi: %s", e)
 
 
-async def telegram_ham_mesaj_gonder(sembol: str, olay: str, html_metin: str, chat_id: str | None = None) -> bool:
+async def telegram_ham_mesaj_gonder(
+    sembol: str,
+    olay: str,
+    html_metin: str,
+    chat_id: str | None = None,
+    ozel_butonlar: dict | None = None,
+) -> bool:
     hedef_chat = chat_id or TELEGRAM_CHAT_ID
     if not TELEGRAM_BOT_TOKEN or not hedef_chat:
         return False
     if cooldown_aktif_mi(hedef_chat, sembol, olay):
         return False
-    basarili = await telegram_direkt_mesaj_gonder(html_metin, chat_id=hedef_chat)
+    basarili = await telegram_direkt_mesaj_gonder(
+        html_metin, chat_id=hedef_chat, ozel_butonlar=ozel_butonlar
+    )
     if basarili:
         telegram_gonderim_gecmisi[(hedef_chat, sembol, olay)] = simdi_tr()
         logger.info("Telegram bildirimi gönderildi: %s (%s) -> %s", sembol, olay, hedef_chat)
@@ -1251,8 +1265,24 @@ async def telegram_ham_mesaj_gonder(sembol: str, olay: str, html_metin: str, cha
 
 
 async def telegram_bildirim_gonder(veri: dict, chat_id: str | None = None) -> bool:
+    butonlar = None
+    if "AL" in veri.get("sinyal", ""):
+        butonlar = {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": f"🎯 {veri['sembol']} Aldım (Satış Alarmı Kur)",
+                        "callback_data": f"BUY:{veri['piyasa']}:{veri['sembol']}",
+                    }
+                ]
+            ]
+        }
     return await telegram_ham_mesaj_gonder(
-        veri["sembol"], veri["sinyal"], telegram_mesaji_hazirla(veri), chat_id=chat_id
+        veri["sembol"],
+        veri["sinyal"],
+        telegram_mesaji_hazirla(veri),
+        chat_id=chat_id,
+        ozel_butonlar=butonlar,
     )
 
 
@@ -1272,9 +1302,15 @@ def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -
     kar_tutari = round(float(yatirim_tutari) * (kar_yuzde / 100.0), 2) if yatirim_tutari and kar_yuzde is not None else None
     karda_zirve = en_yuksek >= poz["alis_fiyati"] * 1.03
 
+    gunluk = float(analiz.get("gunluk_degisim") or 0.0)
+    bist_tavan = poz["sembol"].endswith(".IS") and gunluk >= 9.0
+    kripto_tavan = (not poz["sembol"].endswith(".IS")) and gunluk >= 12.0
+
     durum = "BEKLEMEDE"
     if guncel is not None:
-        if karda_zirve and guncel <= iz_suren_stop and guncel > poz["alis_fiyati"]:
+        if bist_tavan or kripto_tavan:
+            durum = "TAVAN / ZİRVE (SATIŞ DEĞERLENDİR)"
+        elif karda_zirve and guncel <= iz_suren_stop and guncel > poz["alis_fiyati"]:
             durum = "İZ SÜREN STOP (KÂRI KİLİTLE / SAT)"
         elif poz.get("hedef_2") and guncel >= poz["hedef_2"]:
             durum = "2. HEDEF GELDİ (SAT)"
@@ -1282,7 +1318,7 @@ def pozisyon_durumu_degerlendir(poz: dict, guncel: float | None, analiz: dict) -
             durum = "1. HEDEF GELDİ (KÂR AL)"
         elif guncel <= poz["stop_loss"]:
             durum = "STOP-LOSS TETİKLENDİ"
-        elif analiz.get("sinyal") == "GÜÇLÜ SAT (TEPE)":
+        elif analiz.get("sinyal") in ("GÜÇLÜ SAT (TEPE)", "SAT BÖLGESİ") and (kar_yuzde or 0) >= 2.0:
             durum = "TEPE UYARISI (SAT)"
 
     return {
@@ -1562,6 +1598,54 @@ async def telegram_callback_isle(callback: dict):
         cevap = await telegram_komut_isle("➕ Sembol Ekle", chat_id)
         if cevap:
             await telegram_direkt_mesaj_gonder(cevap, chat_id=chat_id, klavye_goster=False)
+    elif veri.startswith("BUY:"):
+        profil = chat_id_icin_profil_bul(chat_id)
+        if not profil:
+            return
+        _, piyasa, sembol = veri.split(":", 2)
+        analiz = await asyncio.to_thread(tek_sembol_analiz, sembol, piyasa, TARAMA_ZAMAN_DILIMI)
+        if "hata" in analiz:
+            await telegram_direkt_mesaj_gonder(f"⚠️ {sembol} güncel fiyatı alınamadı.", chat_id=chat_id)
+            return
+        fiyat = analiz["fiyat"]
+        h1 = analiz.get("hedef_fiyat") or round(fiyat * 1.05, 2)
+        h2 = analiz.get("hedef_2") or round(fiyat * 1.09, 2)
+        sl = analiz.get("stop_loss") or round(fiyat * 0.96, 2)
+        para = "₺" if sembol.endswith(".IS") else "$"
+        with db_baglan() as db:
+            var = db.fetchone("SELECT 1 AS x FROM profil_pozisyonlar WHERE profil = ? AND sembol = ?", (profil, sembol))
+            if var:
+                await telegram_direkt_mesaj_gonder(f"ℹ️ <b>{sembol}</b> zaten Aldıklarım listende.", chat_id=chat_id, klavye_goster=True)
+                return
+            db.execute(
+                """
+                INSERT INTO profil_pozisyonlar
+                (profil, sembol, piyasa, alis_fiyati, en_yuksek_fiyat, hedef_1, hedef_2, stop_loss, iz_suren_yuzde, yatirim_tutari, eklenme_zamani)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 3.0, NULL, ?)
+                """,
+                (profil, sembol, piyasa, fiyat, fiyat, h1, h2, sl, simdi_tr().strftime("%Y-%m-%d %H:%M")),
+            )
+        await telegram_direkt_mesaj_gonder(
+            f"✅ <b>{sembol} Takibe Alındı!</b>\n"
+            f"💰 Alış: {fiyat} {para}\n"
+            f"🎯 1. Hedef: {h1} {para} | 🚀 2. Hedef: {h2} {para}\n"
+            f"🛑 Stop: {sl} {para} | 🔒 İz Süren Stop: -%3\n\n"
+            f"<i>Tavan, tepe veya hedefe ulaştığında sana anında SAT bildirimi göndereceğim.</i>",
+            chat_id=chat_id,
+            klavye_goster=True,
+        )
+    elif veri.startswith("SELL:"):
+        profil = chat_id_icin_profil_bul(chat_id)
+        if not profil:
+            return
+        sembol = veri[5:]
+        with db_baglan() as db:
+            db.execute("DELETE FROM profil_pozisyonlar WHERE profil = ? AND sembol = ?", (profil, sembol))
+        await telegram_direkt_mesaj_gonder(
+            f"✅ <b>{sembol}</b> satıldı olarak işaretlendi ve takipten çıkarıldı.",
+            chat_id=chat_id,
+            klavye_goster=True,
+        )
 
 
 async def telegram_komut_dinleyici():
@@ -1636,23 +1720,45 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
         tutar_str = f" / {'+' if kar_t >= 0 else ''}{kar_t} {para}" if kar_t is not None else ""
         durum = zengin["durum"]
 
-        if durum == "İZ SÜREN STOP (KÂRI KİLİTLE / SAT)":
+        sat_butonu = {
+            "inline_keyboard": [
+                [{"text": f"✅ {poz['sembol']} Sattım (Takibi Kapat)", "callback_data": f"SELL:{poz['sembol']}"}]
+            ]
+        }
+
+        if durum == "TAVAN / ZİRVE (SATIŞ DEĞERLENDİR)":
             mesaj = (
-                f"🔒 <b>İZ SÜREN STOP TETİKLENDİ!</b> ({poz['profil']})\n"
+                f"🔥 <b>TAVAN / SERT YÜKSELİŞ — SATIŞ ZAMANI!</b> ({poz['profil']})\n"
+                f"📌 <b>Sembol:</b> {poz['sembol']}\n"
+                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Toplam Kâr: {'+' if (kar_yuzde or 0) >= 0 else ''}%{kar_yuzde}{tutar_str})\n"
+                f"📈 <b>RSI:</b> {analiz.get('rsi')} | Kârı realize etmeyi değerlendirebilirsin."
+            )
+            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_TAVAN", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
+        elif durum == "TEPE UYARISI (SAT)":
+            mesaj = (
+                f"🔴 <b>TEPE SİNYALİ — SATIŞ UYARISI!</b> ({poz['profil']})\n"
+                f"📌 <b>Sembol:</b> {poz['sembol']}\n"
+                f"💰 <b>Güncel Fiyat:</b> {fiyat} {para} (Kâr: +%{kar_yuzde}{tutar_str})\n"
+                f"📊 <b>RSI:</b> {analiz.get('rsi')} ({analiz.get('sinyal')})"
+            )
+            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_TEPE", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
+        elif durum == "İZ SÜREN STOP (KÂRI KİLİTLE / SAT)":
+            mesaj = (
+                f"🔒 <b>İZ SÜREN STOP TETİKLENDİ (SAT)!</b> ({poz['profil']})\n"
                 f"📌 <b>Sembol:</b> {poz['sembol']} | 📈 Zirve: {zengin['en_yuksek_fiyat']} {para}\n"
                 f"💰 <b>Güncel:</b> {fiyat} {para} (Kâr: +%{kar_yuzde}{tutar_str})\n"
                 f"🛑 <b>İz Süren (-%{zengin['iz_suren_yuzde']}):</b> {zengin['iz_suren_stop']} {para}"
             )
-            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_TRAILING", mesaj, chat_id=hedef_chat)
+            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_TRAILING", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
         elif durum == "2. HEDEF GELDİ (SAT)":
-            mesaj = f"🚀 <b>2. HEDEF GELDİ!</b> ({poz['profil']})\n📌 {poz['sembol']} @ {fiyat} {para} (+%{kar_yuzde}{tutar_str})"
-            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_HEDEF_2", mesaj, chat_id=hedef_chat)
+            mesaj = f"🚀 <b>2. HEDEF GELDİ (SAT)!</b> ({poz['profil']})\n📌 {poz['sembol']} @ {fiyat} {para} (+%{kar_yuzde}{tutar_str})"
+            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_HEDEF_2", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
         elif durum == "1. HEDEF GELDİ (KÂR AL)":
-            mesaj = f"🎯 <b>1. HEDEF GELDİ!</b> ({poz['profil']})\n📌 {poz['sembol']} @ {fiyat} {para} (+%{kar_yuzde}{tutar_str})"
-            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_HEDEF_1", mesaj, chat_id=hedef_chat)
+            mesaj = f"🎯 <b>1. HEDEF GELDİ (KÂR AL)!</b> ({poz['profil']})\n📌 {poz['sembol']} @ {fiyat} {para} (+%{kar_yuzde}{tutar_str})"
+            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_HEDEF_1", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
         elif durum == "STOP-LOSS TETİKLENDİ":
             mesaj = f"🛑 <b>STOP-LOSS TETİKLENDİ!</b> ({poz['profil']})\n📌 {poz['sembol']} @ {fiyat} {para} (%{kar_yuzde}{tutar_str})"
-            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_STOP", mesaj, chat_id=hedef_chat)
+            await telegram_ham_mesaj_gonder(poz["sembol"], "POZ_STOP", mesaj, chat_id=hedef_chat, ozel_butonlar=sat_butonu)
 
 
 async def arka_plan_taramasi():
@@ -1674,6 +1780,38 @@ async def arka_plan_taramasi():
         logger.error("Arka plan taraması sırasında hata: %s", e)
 
 
+async def piyasa_dip_avcisi():
+    """Her 15 dakikada bir tüm BIST 30 + 20 Kripto + 10 ABD evrenini tarar; güçlü dip bulunca Telegram atar."""
+    if not TELEGRAM_BOT_TOKEN:
+        return
+    logger.info("Otomatik 60 varlıklı Piyasa Dip Avcısı başlatıldı...")
+    try:
+        sonuclar = await asyncio.to_thread(firsat_evrenini_tara, "TUMU", TARAMA_ZAMAN_DILIMI, True)
+        dipler = [
+            x for x in sonuclar
+            if "hata" not in x and (
+                x.get("sinyal") == "GÜÇLÜ AL (DİP)"
+                or (x.get("sinyal") == "AL BÖLGESİ" and x.get("skor", 0) >= 82 and not x.get("dusen_bicak"))
+            )
+        ]
+        if not dipler:
+            return
+
+        hedefler = set()
+        if TELEGRAM_CHAT_ID:
+            hedefler.add(TELEGRAM_CHAT_ID)
+        with db_baglan() as db:
+            for row in db.fetchall("SELECT telegram_chat_id FROM profiller WHERE telegram_chat_id IS NOT NULL"):
+                if row["telegram_chat_id"]:
+                    hedefler.add(str(row["telegram_chat_id"]).strip())
+
+        for item in dipler[:3]:  # Tur başına en güçlü en fazla 3 dip fırsatı
+            for cid in hedefler:
+                await telegram_bildirim_gonder(item, chat_id=cid)
+    except Exception as e:
+        logger.error("Piyasa Dip Avcısı hatası: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global telegram_dinleyici_gorevi
@@ -1683,6 +1821,14 @@ async def lifespan(app: FastAPI):
         arka_plan_taramasi,
         trigger=IntervalTrigger(minutes=TARAMA_ARALIGI_DAKIKA),
         id="otomatik_sinyal_tarayici",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    scheduler.add_job(
+        piyasa_dip_avcisi,
+        trigger=IntervalTrigger(minutes=15),
+        id="otomatik_piyasa_dip_avcisi",
         replace_existing=True,
         max_instances=1,
         coalesce=True,
