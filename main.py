@@ -1235,10 +1235,10 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         dinamik_hedef_1 = sr["direnc"]
     dinamik_hedef_2 = max(dinamik_hedef_1 + max(ham_fiyat * 0.02, atr * 1.5), bb_ust)
 
-    if rsi <= 30 and ham_fiyat <= bb_alt * 1.01:
+    if (rsi <= 30 and ham_fiyat <= bb_alt * 1.01) or (skor >= 80 and rsi <= 48):
         sinyal = "AL BÖLGESİ" if (mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF") else "GÜÇLÜ AL (DİP)"
         hedef, hedef_2, stop_loss = round(dinamik_hedef_1, basamak), round(dinamik_hedef_2, basamak), round(dinamik_stop, basamak)
-    elif rsi <= 35 or (skor >= 72 and rsi <= 45):
+    elif rsi <= 35 or (skor >= 72 and rsi <= 48):
         sinyal = "AL BÖLGESİ"
         hedef, hedef_2, stop_loss = round(dinamik_hedef_1, basamak), round(dinamik_hedef_2, basamak), round(dinamik_stop, basamak)
     elif rsi >= 70 and ham_fiyat >= bb_ust * 0.99:
@@ -1337,6 +1337,8 @@ def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dic
                 sonuc["altin_dip"] = True
                 sonuc["skor"] = min(100, int(sonuc["skor"]) + 6)
                 sonuc["nedenler"] = [f"🏆 Altın Dip (Günlük RSI: {g_onay['gunluk_rsi']})"] + list(sonuc.get("nedenler") or [])
+                if sonuc["skor"] >= 80 and not sonuc.get("dusen_bicak"):
+                    sonuc["sinyal"] = "GÜÇLÜ AL (DİP)"
         return sonuc
     except Exception as e:
         logger.warning("%s tarama hatası (%s): %s", piyasa, sembol, e)
@@ -2399,7 +2401,10 @@ async def arka_plan_taramasi():
             sonuclar = await asyncio.to_thread(tum_sembolleri_tara, TARAMA_ZAMAN_DILIMI, p_ad)
             hedef_chat = profil_chat_id_bul(p_ad)
             for item in sonuclar:
-                if "hata" not in item and item.get("sinyal") in BILDIRIM_SINYALLERI:
+                if "hata" not in item and (
+                    item.get("sinyal") in BILDIRIM_SINYALLERI
+                    or (item.get("sinyal") == "AL BÖLGESİ" and (item.get("skor") or 0) >= 80 and not item.get("dusen_bicak"))
+                ):
                     await telegram_bildirim_gonder(item, chat_id=hedef_chat)
 
         await pozisyon_alarmlarini_kontrol_et(TARAMA_ZAMAN_DILIMI)
@@ -2412,14 +2417,15 @@ async def piyasa_dip_avcisi():
     """Her 15 dakikada bir tüm BIST 30 + 20 Kripto + 10 ABD evrenini tarar; güçlü dip bulunca Telegram atar."""
     if not TELEGRAM_BOT_TOKEN:
         return
-    logger.info("Otomatik 60 varlıklı Piyasa Dip Avcısı başlatıldı...")
+    kategori = "TUMU" if bist_seans_acik_mi() else "Kripto"
+    logger.info("Otomatik Piyasa Dip Avcısı başlatıldı (kapsam: %s)...", kategori)
     try:
-        sonuclar = await asyncio.to_thread(firsat_evrenini_tara, "TUMU", TARAMA_ZAMAN_DILIMI, True)
+        sonuclar = await asyncio.to_thread(firsat_evrenini_tara, kategori, TARAMA_ZAMAN_DILIMI, True)
         dipler = [
             x for x in sonuclar
             if "hata" not in x and (
                 x.get("sinyal") == "GÜÇLÜ AL (DİP)"
-                or (x.get("sinyal") == "AL BÖLGESİ" and x.get("skor", 0) >= 82 and not x.get("dusen_bicak"))
+                or (x.get("sinyal") == "AL BÖLGESİ" and x.get("skor", 0) >= 80 and not x.get("dusen_bicak"))
             )
         ]
         if not dipler:
@@ -2433,7 +2439,7 @@ async def piyasa_dip_avcisi():
                 if row["telegram_chat_id"]:
                     hedefler.add(str(row["telegram_chat_id"]).strip())
 
-        for item in dipler[:3]:  # Tur başına en güçlü en fazla 3 dip fırsatı
+        for item in dipler[:5]:  # Tur başına en güçlü en fazla 5 dip fırsatı
             for cid in hedefler:
                 await telegram_bildirim_gonder(item, chat_id=cid)
     except Exception as e:
