@@ -80,9 +80,67 @@ FIRSAT_EVRENI = {
     ],
 }
 
-exchange = ccxt.binance()
+# Yedek kripto borsası (ABD IP engeline takılmayan)
+kucoin_exchange = ccxt.kucoin()
 scheduler = AsyncIOScheduler()
 telegram_dinleyici_gorevi: asyncio.Task | None = None
+
+
+def kripto_verisi_cek(sembol: str, zaman_dilimi: str = "1h", limit: int = 180) -> pd.DataFrame:
+    """ABD sunucu (Render) 451 engeline takılmadan 3 katmanlı kripto mum verisi çeker:
+    1. Binance Public Data API (data-api.binance.vision - bölge kısıtlamasız, ultra hızlı)
+    2. KuCoin (ccxt)
+    3. Yahoo Finance (BTC-USD formatı)
+    """
+    temiz = sembol.replace("/", "").upper()
+
+    # 1. Katman: Binance Public Market Data API (geo-block yok)
+    try:
+        yanit = httpx.get(
+            "https://data-api.binance.vision/api/v3/klines",
+            params={"symbol": temiz, "interval": zaman_dilimi, "limit": limit},
+            timeout=8.0,
+        )
+        if yanit.status_code == 200:
+            ham = yanit.json()
+            if isinstance(ham, list) and len(ham) >= 20:
+                df = pd.DataFrame(
+                    [
+                        [
+                            int(m[0]),
+                            float(m[1]),
+                            float(m[2]),
+                            float(m[3]),
+                            float(m[4]),
+                            float(m[5]),
+                        ]
+                        for m in ham
+                    ],
+                    columns=["time", "open", "high", "low", "close", "volume"],
+                )
+                return df
+    except Exception as e:
+        logger.debug("Binance Vision geçici hata (%s): %s", sembol, e)
+
+    # 2. Katman: KuCoin (ccxt)
+    try:
+        ohlcv = kucoin_exchange.fetch_ohlcv(sembol, timeframe=zaman_dilimi, limit=limit)
+        if ohlcv and len(ohlcv) >= 20:
+            return pd.DataFrame(ohlcv, columns=["time", "open", "high", "low", "close", "volume"])
+    except Exception as e:
+        logger.debug("KuCoin geçici hata (%s): %s", sembol, e)
+
+    # 3. Katman: Yahoo Finance (BTC/USDT -> BTC-USD)
+    baz = sembol.split("/")[0].upper()
+    yf_sembol = f"{baz}-USD"
+    yf_interval = "1h" if zaman_dilimi == "4h" else zaman_dilimi
+    yf_period = "6mo" if yf_interval == "1d" else "2mo"
+    df_yf = yf.Ticker(yf_sembol).history(period=yf_period, interval=yf_interval)
+    if not df_yf.empty:
+        df_yf = df_yf.rename(columns={"High": "high", "Low": "low", "Close": "close", "Volume": "volume"})
+        return df_yf
+
+    raise ValueError(f"{sembol} için kripto verisi hiçbir kaynaktan alınamadı.")
 
 
 # --- KALICI SQLITE VERİTABANI KATMANI ---
@@ -365,9 +423,9 @@ def piyasa_rejimini_getir(zorla: bool = False) -> dict:
         logger.warning("XU100.IS piyasa özeti alınamadı: %s", e)
 
     try:
-        ohlcv_btc = exchange.fetch_ohlcv("BTC/USDT", timeframe="1d", limit=30)
-        if len(ohlcv_btc) >= 2:
-            closes = pd.Series([c[4] for c in ohlcv_btc])
+        df_btc = kripto_verisi_cek("BTC/USDT", zaman_dilimi="1d", limit=30)
+        if len(df_btc) >= 2:
+            closes = df_btc["close"]
             son = float(closes.iloc[-1])
             onceki = float(closes.iloc[-2])
             ema20 = float(closes.ewm(span=20, adjust=False).mean().iloc[-1])
@@ -712,10 +770,7 @@ def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dic
     """Tek bir kripto veya hisse sembolünü çeker ve analiz eder (hata olursa izole eder)."""
     try:
         if piyasa == "Kripto":
-            ohlcv = exchange.fetch_ohlcv(sembol, timeframe=zaman_dilimi, limit=180)
-            if not ohlcv:
-                raise ValueError("Borsadan veri alınamadı.")
-            df = pd.DataFrame(ohlcv, columns=["time", "open", "high", "low", "close", "volume"])
+            df = kripto_verisi_cek(sembol, zaman_dilimi=zaman_dilimi, limit=180)
             return sinyal_uret(sembol, "Kripto", df)
         else:
             ticker = yf.Ticker(sembol)
