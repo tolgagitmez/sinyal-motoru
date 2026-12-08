@@ -844,11 +844,36 @@ def indikatorleri_hesapla(df: pd.DataFrame) -> pd.DataFrame:
     ).max(axis=1)
     df["atr"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
 
-    if "volume" in df.columns and df["volume"].notna().any():
-        vol_sma = df["volume"].rolling(window=20).mean().replace(0, float("nan"))
-        df["vol_ratio"] = df["volume"] / vol_sma
+    # Connors RSI(2) — Ana yükseliş trendinde hızlı panik dip tespiti
+    gain2 = delta.clip(lower=0).ewm(alpha=1 / 2, adjust=False).mean()
+    loss2 = (-delta.clip(upper=0)).ewm(alpha=1 / 2, adjust=False).mean()
+    rs2 = gain2 / loss2.replace(0, float("nan"))
+    df["rsi2"] = (100 - (100 / (1 + rs2))).where(loss2 != 0, 100.0)
+
+    # TTM Squeeze (Bollinger 20,2 vs Keltner 20, 1.5*ATR) + Momentum
+    df["kc_mid"] = df["close"].ewm(span=20, adjust=False).mean()
+    df["kc_upper"] = df["kc_mid"] + (df["atr"] * 1.5)
+    df["kc_lower"] = df["kc_mid"] - (df["atr"] * 1.5)
+    df["squeeze_on"] = (df["bb_upper"] < df["kc_upper"]) & (df["bb_lower"] > df["kc_lower"])
+    donchian_mid = (high.rolling(window=20).max() + low.rolling(window=20).min()) / 2.0
+    df["sqz_mom"] = df["close"] - ((donchian_mid + df["sma20"]) / 2.0)
+
+    # Hacim oranı, 20-mumluk VWAP (Kurumsal Adil Değer) ve MFI(14) (Para Akışı)
+    tp = (high + low + df["close"]) / 3.0
+    if "volume" in df.columns and df["volume"].notna().any() and (df["volume"].fillna(0) > 0).any():
+        vol = df["volume"].fillna(0.0)
+        vol_sma = vol.rolling(window=20).mean().replace(0, float("nan"))
+        df["vol_ratio"] = vol / vol_sma
+        df["vwap20"] = (tp * vol).rolling(window=20).sum() / vol.rolling(window=20).sum().replace(0, float("nan"))
+        raw_mf = tp * vol
+        pos_mf = raw_mf.where(tp > tp.shift(1), 0.0).rolling(window=14).sum()
+        neg_mf = raw_mf.where(tp < tp.shift(1), 0.0).rolling(window=14).sum()
+        mfi_ratio = pos_mf / neg_mf.replace(0, float("nan"))
+        df["mfi"] = (100 - (100 / (1 + mfi_ratio))).where(neg_mf != 0, 100.0)
     else:
         df["vol_ratio"] = 1.0
+        df["vwap20"] = df["sma20"]
+        df["mfi"] = 50.0
 
     return df
 
@@ -1236,6 +1261,42 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
                 skor += 8
                 nedenler.append(f"🚀 Endeksten +%{goreceli_guc} daha güçlü (Lider)")
 
+    # Connors RSI(2) Panik Dibi (EMA200 üstü ana trendde sert kısa vadeli geri çekilme)
+    rsi2 = round(float(son["rsi2"]), 1) if "rsi2" in df.columns and pd.notna(son["rsi2"]) else 50.0
+    ema200_ustu = bool(ema200_val is not None and not pd.isna(ema200_val) and ham_fiyat >= float(ema200_val))
+    connors_dip = bool(ema200_ustu and rsi2 <= 10.0)
+    if connors_dip:
+        skor += 10
+        nedenler.append(f"⚡ Connors RSI(2)={rsi2} Panik Dibi (EMA200 üstü)")
+
+    # TTM Squeeze (Bollinger + Keltner Sıkışma Patlaması)
+    son_squeeze = bool(son["squeeze_on"]) if "squeeze_on" in df.columns and pd.notna(son["squeeze_on"]) else False
+    onceki_squeeze = bool(df["squeeze_on"].iloc[-4:-1].any()) if "squeeze_on" in df.columns and len(df) >= 5 else False
+    sqz_mom = float(son["sqz_mom"]) if "sqz_mom" in df.columns and pd.notna(son["sqz_mom"]) else 0.0
+    onceki_sqz_mom = float(onceki["sqz_mom"]) if "sqz_mom" in df.columns and pd.notna(onceki["sqz_mom"]) else 0.0
+    squeeze_patlama = bool((not son_squeeze) and onceki_squeeze and sqz_mom > 0 and sqz_mom > onceki_sqz_mom)
+    squeeze_durum = "PATLAMA" if squeeze_patlama else ("SIKIŞMA" if son_squeeze else None)
+    if squeeze_patlama:
+        skor += 12
+        nedenler.append("🔥 TTM Squeeze Yukarı Patlama (Sıkışma Kırıldı)")
+    elif son_squeeze and sqz_mom > onceki_sqz_mom:
+        skor += 4
+        nedenler.append("⏳ Bollinger-Keltner Sıkışması (Patlama Hazırlığı)")
+
+    # VWAP (20) Kurumsal Maliyet + MFI (14) Para Akışı
+    vwap20 = round(float(son["vwap20"]), basamak) if "vwap20" in df.columns and pd.notna(son["vwap20"]) else None
+    mfi = round(float(son["mfi"]), 1) if "mfi" in df.columns and pd.notna(son["mfi"]) else 50.0
+    vwap_fark = round(((ham_fiyat - vwap20) / vwap20) * 100, 2) if vwap20 and vwap20 > 0 else None
+    if vwap20 and ham_fiyat <= vwap20 * 0.985 and mfi <= 35:
+        skor += 8
+        nedenler.append(f"💧 VWAP altı ucuz (%{vwap_fark}) & MFI {mfi} (Para Akışı Dip)")
+    elif mfi <= 25:
+        skor += 5
+        nedenler.append(f"💧 MFI {mfi} (Aşırı satım para akışı)")
+    elif mfi >= 80:
+        skor -= 6
+        nedenler.append(f"💧 MFI {mfi} (Aşırı alım / kâr realizasyonu riski)")
+
     skor = max(0, min(100, int(round(skor))))
 
     # Akıllı Stop-Loss: Son 10 mum dip fitili (Swing Low) + 2.0 ATR nefes payı
@@ -1262,6 +1323,7 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         or uyumsuzluk == "POZİTİF"
         or mum_formasyon in ("YUTAN BOĞA", "ÇEKİÇ (DİP)")
         or trend_motor["supertrend_yon"] == "AL"
+        or squeeze_patlama
     )
     zayif_karne = bool(backtest.get("sinyal_sayisi", 0) >= 5 and (backtest.get("basari_orani") or 0) < 40)
 
@@ -1325,6 +1387,11 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         "altin_dip": False,
         "donus_onayi": donus_onayi,
         "zayif_karne": zayif_karne,
+        "rsi2": rsi2,
+        "connors_dip": connors_dip,
+        "squeeze_durum": squeeze_durum,
+        "vwap20": vwap20,
+        "mfi": mfi,
         "gunluk_rsi": None,
         "backtest": backtest,
         "hacim_orani": round(vol_ratio, 2),
@@ -1484,6 +1551,12 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
         satirlar.append(f"🕯️ <b>Mum Formasyonu:</b> {veri['mum_formasyon']}")
     if veri.get("altin_dip"):
         satirlar.append(f"🏆 <b>ALTIN DİP (MTF Onaylı):</b> Günlük RSI {veri.get('gunluk_rsi', '-')}")
+    if veri.get("connors_dip"):
+        satirlar.append(f"⚡ <b>Connors Panik Dibi:</b> RSI(2) = {veri.get('rsi2')} (EMA200 üstü)")
+    if veri.get("squeeze_durum") == "PATLAMA":
+        satirlar.append("🔥 <b>TTM Squeeze:</b> Sıkışma Yukarı Patladı!")
+    if veri.get("vwap20") is not None:
+        satirlar.append(f"💧 <b>VWAP:</b> {veri['vwap20']} {para_birimi} | <b>MFI (Para Akışı):</b> {veri.get('mfi', '-')}")
     if veri.get("nedenler"):
         satirlar.append(f"💡 <b>Neden:</b> {', '.join(veri['nedenler'][:2])}")
     satirlar.append(f"🕒 <b>Zaman:</b> {veri['zaman']}")
