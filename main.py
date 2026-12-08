@@ -898,11 +898,15 @@ def mini_backtest_hesapla(df: pd.DataFrame) -> dict:
         giris = float(df["close"].iloc[i])
         if pd.isna(rsi_val) or pd.isna(atr_val) or giris <= 0:
             continue
-        if rsi_val <= 35:
+        acilis = float(df["open"].iloc[i]) if "open" in df.columns else giris
+        yesil_donus = giris > acilis
+        if rsi_val <= 38 and yesil_donus:
             sinyal_sayisi += 1
             son_giris_idx = i
-            hedef = giris + max(giris * 0.03, float(atr_val) * 2.0)
-            stop = giris - max(giris * 0.02, float(atr_val) * 1.5)
+            son_10_dip = float(low_col.iloc[max(0, i - 9):i + 1].min())
+            atr_stop = giris - max(giris * 0.025, min(float(atr_val) * 2.0, giris * 0.10))
+            stop = max(giris * 0.88, min(atr_stop, son_10_dip * 0.992))
+            hedef = max(giris + max(giris * 0.03, float(atr_val) * 2.2), giris + (giris - stop) * 1.5)
             sonuc_getiri = None
             ufuk = min(i + 20, len(df))
             for j in range(i + 1, ufuk):
@@ -1203,6 +1207,13 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
     elif trend_motor["supertrend_yon"] == "SAT" and trend_motor["adx"] >= 30:
         skor -= 8
         nedenler.append(f"Güçlü düşüş trendi baskısı (SuperTrend SAT, ADX {trend_motor['adx']})")
+    elif trend_motor["supertrend_yon"] == "SAT":
+        skor -= 5
+        nedenler.append("SuperTrend SAT bölgesinde (temkinli)")
+
+    ema200_val = son.get("ema200")
+    if ema200_val is not None and not pd.isna(ema200_val) and ham_fiyat < float(ema200_val):
+        skor -= 4
 
     # Mum formasyonu (Price Action) onayı
     if mum_formasyon in ("YUTAN BOĞA", "ÇEKİÇ (DİP)"):
@@ -1226,17 +1237,45 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
                 nedenler.append(f"🚀 Endeksten +%{goreceli_guc} daha güçlü (Lider)")
 
     skor = max(0, min(100, int(round(skor))))
-    dinamik_stop = ham_fiyat - max(ham_fiyat * 0.015, min(atr * 1.5, ham_fiyat * 0.12))
-    if sr["destek"] and sr["destek"] < ham_fiyat and (ham_fiyat - sr["destek"]) / ham_fiyat <= 0.08:
-        dinamik_stop = min(dinamik_stop, sr["destek"] * 0.985)
 
-    dinamik_hedef_1 = max(ham_fiyat + max(ham_fiyat * 0.025, atr * 2.0), bb_orta)
-    if sr["direnc"] and sr["direnc"] >= ham_fiyat * 1.025:
+    # Akıllı Stop-Loss: Son 10 mum dip fitili (Swing Low) + 2.0 ATR nefes payı
+    low_serisi = df["low"] if "low" in df.columns else df["close"]
+    son_10_dip = float(low_serisi.tail(10).min())
+    atr_stop = ham_fiyat - max(ham_fiyat * 0.025, min(atr * 2.0, ham_fiyat * 0.12))
+    swing_stop = son_10_dip * 0.992
+    dinamik_stop = max(ham_fiyat * 0.88, min(atr_stop, swing_stop))
+    if sr["destek"] and sr["destek"] < ham_fiyat and (ham_fiyat - sr["destek"]) / ham_fiyat <= 0.08:
+        dinamik_stop = max(ham_fiyat * 0.88, min(dinamik_stop, sr["destek"] * 0.988))
+
+    min_rr_hedef = ham_fiyat + (ham_fiyat - dinamik_stop) * 1.5
+    dinamik_hedef_1 = max(ham_fiyat + max(ham_fiyat * 0.03, atr * 2.2), bb_orta, min_rr_hedef)
+    if sr["direnc"] and sr["direnc"] >= min_rr_hedef:
         dinamik_hedef_1 = sr["direnc"]
-    dinamik_hedef_2 = max(dinamik_hedef_1 + max(ham_fiyat * 0.02, atr * 1.5), bb_ust)
+    dinamik_hedef_2 = max(dinamik_hedef_1 + max(ham_fiyat * 0.025, atr * 1.8), bb_ust)
+
+    # Dönüş Onayı ("Düşerken değil, dönünce al") ve Düşük Karne (<%40) filtresi
+    son_acilis = float(son["open"]) if "open" in df.columns and pd.notna(son["open"]) else ham_fiyat
+    onceki_kapanis = float(onceki["close"]) if pd.notna(onceki["close"]) else ham_fiyat
+    son_yesil_mum = (ham_fiyat > son_acilis) and (ham_fiyat >= onceki_kapanis or macd_hist > onceki_hist)
+    donus_onayi = bool(
+        son_yesil_mum
+        or uyumsuzluk == "POZİTİF"
+        or mum_formasyon in ("YUTAN BOĞA", "ÇEKİÇ (DİP)")
+        or trend_motor["supertrend_yon"] == "AL"
+    )
+    zayif_karne = bool(backtest.get("sinyal_sayisi", 0) >= 5 and (backtest.get("basari_orani") or 0) < 40)
 
     if (rsi <= 30 and ham_fiyat <= bb_alt * 1.01) or (skor >= 80 and rsi <= 48):
-        sinyal = "AL BÖLGESİ" if (mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF") else "GÜÇLÜ AL (DİP)"
+        if mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF":
+            sinyal = "AL BÖLGESİ"
+        elif zayif_karne:
+            sinyal = "AL BÖLGESİ"
+            nedenler.append(f"⚠️ Geçmiş karne zayıf (%{backtest['basari_orani']}) — izleme modunda")
+        elif not donus_onayi:
+            sinyal = "AL BÖLGESİ"
+            nedenler.append("⏳ Yeşil dönüş mumu bekleniyor (erken giriş engeli)")
+        else:
+            sinyal = "GÜÇLÜ AL (DİP)"
         hedef, hedef_2, stop_loss = round(dinamik_hedef_1, basamak), round(dinamik_hedef_2, basamak), round(dinamik_stop, basamak)
     elif rsi <= 35 or (skor >= 72 and rsi <= 48):
         sinyal = "AL BÖLGESİ"
@@ -1284,6 +1323,8 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         "lider_kagit": lider_kagit,
         "sektor": sektor_bul(sembol, piyasa),
         "altin_dip": False,
+        "donus_onayi": donus_onayi,
+        "zayif_karne": zayif_karne,
         "gunluk_rsi": None,
         "backtest": backtest,
         "hacim_orani": round(vol_ratio, 2),
@@ -1337,7 +1378,7 @@ def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dic
                 sonuc["altin_dip"] = True
                 sonuc["skor"] = min(100, int(sonuc["skor"]) + 6)
                 sonuc["nedenler"] = [f"🏆 Altın Dip (Günlük RSI: {g_onay['gunluk_rsi']})"] + list(sonuc.get("nedenler") or [])
-                if sonuc["skor"] >= 80 and not sonuc.get("dusen_bicak"):
+                if sonuc["skor"] >= 80 and not sonuc.get("dusen_bicak") and sonuc.get("donus_onayi") and not sonuc.get("zayif_karne"):
                     sonuc["sinyal"] = "GÜÇLÜ AL (DİP)"
         return sonuc
     except Exception as e:
@@ -2391,6 +2432,36 @@ async def pozisyon_alarmlarini_kontrol_et(zaman_dilimi: str):
             )
 
 
+def piyasa_freni_aktif_mi(sembol: str, piyasa: str) -> bool:
+    """BIST 100 veya BTC sert düşüş trendindeyken dip bildirim eşiğini sıkılaştırır."""
+    try:
+        rejim = piyasa_rejimini_getir(zorla=False)
+        if sembol.endswith(".IS"):
+            b = rejim.get("bist100") or {}
+            return b.get("trend") == "DÜŞÜŞ" or float(b.get("degisim") or 0) <= -1.8
+        if piyasa == "Kripto":
+            c = rejim.get("btc") or {}
+            return c.get("trend") == "DÜŞÜŞ" or float(c.get("degisim") or 0) <= -3.0
+    except Exception:
+        pass
+    return False
+
+
+def alim_bildirimine_uygun_mu(item: dict) -> bool:
+    """Sadece dönüş onaylı, karnesi güçlü ve piyasa rejimine uyan dip sinyallerine bildirim izni verir."""
+    if "hata" in item or item.get("dusen_bicak") or item.get("zayif_karne"):
+        return False
+    sinyal = item.get("sinyal", "")
+    skor = int(item.get("skor") or 0)
+    if sinyal == "GÜÇLÜ SAT (TEPE)":
+        return True
+    if "AL" not in sinyal or not item.get("donus_onayi", True):
+        return False
+    if piyasa_freni_aktif_mi(item["sembol"], item.get("piyasa", "Hisse")):
+        return skor >= 90 and (bool(item.get("altin_dip")) or item.get("uyumsuzluk") == "POZİTİF")
+    return sinyal == "GÜÇLÜ AL (DİP)" or (sinyal == "AL BÖLGESİ" and skor >= 80)
+
+
 async def arka_plan_taramasi():
     logger.info("Otomatik arka plan taraması başlatıldı (zaman dilimi: %s)...", TARAMA_ZAMAN_DILIMI)
     try:
@@ -2401,10 +2472,7 @@ async def arka_plan_taramasi():
             sonuclar = await asyncio.to_thread(tum_sembolleri_tara, TARAMA_ZAMAN_DILIMI, p_ad)
             hedef_chat = profil_chat_id_bul(p_ad)
             for item in sonuclar:
-                if "hata" not in item and (
-                    item.get("sinyal") in BILDIRIM_SINYALLERI
-                    or (item.get("sinyal") == "AL BÖLGESİ" and (item.get("skor") or 0) >= 80 and not item.get("dusen_bicak"))
-                ):
+                if alim_bildirimine_uygun_mu(item):
                     await telegram_bildirim_gonder(item, chat_id=hedef_chat)
 
         await pozisyon_alarmlarini_kontrol_et(TARAMA_ZAMAN_DILIMI)
@@ -2423,10 +2491,7 @@ async def piyasa_dip_avcisi():
         sonuclar = await asyncio.to_thread(firsat_evrenini_tara, kategori, TARAMA_ZAMAN_DILIMI, True)
         dipler = [
             x for x in sonuclar
-            if "hata" not in x and (
-                x.get("sinyal") == "GÜÇLÜ AL (DİP)"
-                or (x.get("sinyal") == "AL BÖLGESİ" and x.get("skor", 0) >= 80 and not x.get("dusen_bicak"))
-            )
+            if "AL" in x.get("sinyal", "") and alim_bildirimine_uygun_mu(x)
         ]
         if not dipler:
             return
