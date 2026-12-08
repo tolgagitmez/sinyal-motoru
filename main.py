@@ -81,6 +81,15 @@ def bist_seans_acik_mi(simdi: datetime | None = None) -> bool:
     dakika = simdi.hour * 60 + simdi.minute
     return (9 * 60 + 55) <= dakika <= (18 * 60 + 15)
 
+
+def bist_acilis_gurultusu_mu(simdi: datetime | None = None) -> bool:
+    """BIST açılışındaki ilk 25 dakikalık (09:55 - 10:20 TR) yüksek spread/gap gürültüsünü tespit eder."""
+    simdi = simdi or simdi_tr()
+    if simdi.weekday() >= 5:
+        return False
+    dakika = simdi.hour * 60 + simdi.minute
+    return (9 * 60 + 55) <= dakika < (10 * 60 + 20)
+
 # Mesaj altında doğrudan görünen tıklanabilir inline butonlar
 TELEGRAM_INLINE_BUTONLAR = {
     "inline_keyboard": [
@@ -132,6 +141,41 @@ PIYASA_CACHE: tuple[float, dict] | None = None
 PIYASA_CACHE_SANIYE = 300
 BENCHMARK_CACHE: dict[tuple[str, str], tuple[float, float]] = {}
 GUNLUK_DIP_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+CANLI_KARNE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def sembol_canli_karne_etkisi(sembol: str) -> dict:
+    """Veritabanındaki gerçek kapanmış sinyal geçmişinden sembol bazlı öz-öğrenen başarı puanı üretir (10 dk önbellekli)."""
+    simdi_ts = time.time()
+    cached = CANLI_KARNE_CACHE.get(sembol)
+    if cached and (simdi_ts - cached[0]) < 600:
+        return cached[1]
+    sonuc = {"puan": 0, "engel": False, "neden": None}
+    try:
+        with db_baglan() as db:
+            satirlar = db.fetchall(
+                "SELECT durum FROM sinyal_gecmisi WHERE sembol = ? AND durum != 'ACIK' ORDER BY id DESC LIMIT 20",
+                (sembol,),
+            )
+        if len(satirlar) >= 3:
+            basarili = sum(1 for r in satirlar if "TUTTU" in str(r.get("durum", "")))
+            oran = round((basarili / len(satirlar)) * 100)
+            if oran < 35:
+                sonuc = {
+                    "puan": -12,
+                    "engel": True,
+                    "neden": f"🧊 Canlı geçmiş başarısı düşük (%{oran}, {basarili}/{len(satirlar)}) — otomatik soğutma",
+                }
+            elif oran >= 70:
+                sonuc = {
+                    "puan": 6,
+                    "engel": False,
+                    "neden": f"🌟 Canlı geçmiş başarısı güçlü (%{oran}, {basarili}/{len(satirlar)})",
+                }
+    except Exception:
+        pass
+    CANLI_KARNE_CACHE[sembol] = (simdi_ts, sonuc)
+    return sonuc
 
 # BIST 100 Sektör Haritası (Portföy yoğunlaşma ve risk kalkanı için)
 SEKTOR_HARITASI: dict[str, str] = {
@@ -1213,6 +1257,20 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
     elif vol_ratio >= 1.5 and rsi >= 60:
         skor -= 5
         nedenler.append(f"Yüksek hacimli tepe ({vol_ratio:.1f}x)")
+    elif vol_ratio < 0.65 and rsi <= 45:
+        skor -= 8
+        nedenler.append(f"⚠️ Düşük hacimli zayıf tepki ({vol_ratio:.2f}x)")
+
+    # Üst fitil satış baskısı (sahte yükseliş / boğa tuzağı engeli)
+    son_open_f = float(son["open"]) if "open" in df.columns and pd.notna(son["open"]) else ham_fiyat
+    son_high_f = float(son["high"]) if "high" in df.columns and pd.notna(son["high"]) else ham_fiyat
+    son_low_f = float(son["low"]) if "low" in df.columns and pd.notna(son["low"]) else ham_fiyat
+    mum_aralik = son_high_f - son_low_f
+    ust_fitil_orani = (son_high_f - max(son_open_f, ham_fiyat)) / mum_aralik if mum_aralik > 0 else 0.0
+    ust_fitil_baskisi = ust_fitil_orani > 0.55
+    if ust_fitil_baskisi and rsi <= 50:
+        skor -= 7
+        nedenler.append("⚠️ Üst fitilde sert satış baskısı (boğa tuzağı riski)")
 
     # Destek / Direnç katkısı
     if sr["destege_yakin"] and rsi <= 50:
@@ -1221,6 +1279,15 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
     elif sr["dirence_yakin"] and rsi >= 55:
         skor -= 8
         nedenler.append(f"Direnç seviyesine yakın ({sr['direnc']})")
+
+    # Direnç tavanı (yükseliş alanı) kontrolü: direnç %2'den yakınsa alım kâr alanı daralır
+    direnc_duvari = False
+    if sr["direnc"] and sr["direnc"] > ham_fiyat and ham_fiyat > 0:
+        direnc_bosluk = round(((sr["direnc"] - ham_fiyat) / ham_fiyat) * 100, 2)
+        if direnc_bosluk < 2.0:
+            direnc_duvari = True
+            skor -= 8
+            nedenler.append(f"🧱 Direnç çok yakın (+%{direnc_bosluk}) — kâr alanı dar")
 
     # ADX + SuperTrend rejime uyarlanan katkı
     if trend_motor["supertrend_yon"] == "AL" and trend_motor["supertrend_donus"]:
@@ -1297,6 +1364,12 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         skor -= 6
         nedenler.append(f"💧 MFI {mfi} (Aşırı alım / kâr realizasyonu riski)")
 
+    # Öz-öğrenen canlı veritabanı karnesi (kapanan gerçek sinyallerden otomatik geri besleme)
+    canli_etki = sembol_canli_karne_etkisi(sembol)
+    skor += canli_etki["puan"]
+    if canli_etki["neden"]:
+        nedenler.append(canli_etki["neden"])
+
     skor = max(0, min(100, int(round(skor))))
 
     # Akıllı Stop-Loss: Son 10 mum dip fitili (Swing Low) + 2.0 ATR nefes payı
@@ -1317,7 +1390,7 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
     # Dönüş Onayı ("Düşerken değil, dönünce al") ve Düşük Karne (<%40) filtresi
     son_acilis = float(son["open"]) if "open" in df.columns and pd.notna(son["open"]) else ham_fiyat
     onceki_kapanis = float(onceki["close"]) if pd.notna(onceki["close"]) else ham_fiyat
-    son_yesil_mum = (ham_fiyat > son_acilis) and (ham_fiyat >= onceki_kapanis or macd_hist > onceki_hist)
+    son_yesil_mum = (ham_fiyat > son_acilis) and (not ust_fitil_baskisi) and (ham_fiyat >= onceki_kapanis or macd_hist > onceki_hist)
     donus_onayi = bool(
         son_yesil_mum
         or uyumsuzluk == "POZİTİF"
@@ -1325,7 +1398,7 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         or trend_motor["supertrend_yon"] == "AL"
         or squeeze_patlama
     )
-    zayif_karne = bool(backtest.get("sinyal_sayisi", 0) >= 5 and (backtest.get("basari_orani") or 0) < 40)
+    zayif_karne = bool((backtest.get("sinyal_sayisi", 0) >= 5 and (backtest.get("basari_orani") or 0) < 40) or canli_etki["engel"])
 
     if (rsi <= 30 and ham_fiyat <= bb_alt * 1.01) or (skor >= 80 and rsi <= 48):
         if mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF":
@@ -1333,6 +1406,8 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         elif zayif_karne:
             sinyal = "AL BÖLGESİ"
             nedenler.append(f"⚠️ Geçmiş karne zayıf (%{backtest['basari_orani']}) — izleme modunda")
+        elif direnc_duvari:
+            sinyal = "AL BÖLGESİ"
         elif not donus_onayi:
             sinyal = "AL BÖLGESİ"
             nedenler.append("⏳ Yeşil dönüş mumu bekleniyor (erken giriş engeli)")
@@ -2529,6 +2604,8 @@ def alim_bildirimine_uygun_mu(item: dict) -> bool:
     if sinyal == "GÜÇLÜ SAT (TEPE)":
         return True
     if "AL" not in sinyal or not item.get("donus_onayi", True):
+        return False
+    if item["sembol"].endswith(".IS") and bist_acilis_gurultusu_mu():
         return False
     if piyasa_freni_aktif_mi(item["sembol"], item.get("piyasa", "Hisse")):
         return skor >= 90 and (bool(item.get("altin_dip")) or item.get("uyumsuzluk") == "POZİTİF")
