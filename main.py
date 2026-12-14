@@ -64,6 +64,10 @@ VARSAYILAN_PROFIL = "genel"
 BILDIRIM_SINYALLERI = {"GÜÇLÜ AL (DİP)", "GÜÇLÜ SAT (TEPE)"}
 SINYAL_ZAMAN_ASIMI_SAAT = 72
 SINYAL_TEKRAR_ENGEL_SAAT = 24
+SANAL_KASA_BASLANGIC_TRY = 100000.0
+SANAL_KASA_BASLANGIC_USD = 10000.0
+SANAL_KASA_MAKS_POZISYON = 5
+SANAL_KASA_KOMISYON_TEK_YON = 0.002  # %0.2 alış + %0.2 satış = %0.4 gidiş-dönüş
 HABER_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
 RISKLI_HABER_KELIMELERI = (
     "bedelli", "zarar", "soruşturma", "sorusturma", "brüt takas", "brut takas",
@@ -560,6 +564,29 @@ def veritabani_baslat():
             kapanis_zamani TEXT NOT NULL
         )
         """,
+        f"""
+        CREATE TABLE IF NOT EXISTS sanal_islemler (
+            id {id_tipi},
+            sembol TEXT NOT NULL,
+            piyasa TEXT NOT NULL,
+            para_birimi TEXT NOT NULL,
+            strateji_etiketi TEXT NOT NULL,
+            skor INTEGER,
+            giris_fiyati REAL NOT NULL,
+            adet REAL NOT NULL,
+            tutar REAL NOT NULL,
+            hedef_1 REAL,
+            stop_loss REAL,
+            zirve_fiyat REAL NOT NULL,
+            durum TEXT NOT NULL DEFAULT 'ACIK',
+            cikis_fiyati REAL,
+            brut_kar_yuzde REAL,
+            net_kar_yuzde REAL,
+            net_kar_tutar REAL,
+            acilis_zamani TEXT NOT NULL,
+            kapanis_zamani TEXT
+        )
+        """,
     ]
 
     with db_baglan() as db:
@@ -709,6 +736,12 @@ def sinyal_gecmisine_kaydet(veri: dict):
             ),
         )
 
+    if veri.get("sinyal") == "GÜÇLÜ AL (DİP)":
+        try:
+            sanal_kasa_islem_ac(veri)
+        except Exception as e:
+            logger.warning("Sanal kasa işlem açma hatası (%s): %s", veri.get("sembol"), e)
+
 
 def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
     """Veritabanındaki ACIK sinyalleri hedef, stop (ATR dahil) ve 72 saatlik zaman kilidiyle günceller."""
@@ -772,6 +805,201 @@ def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
                     """,
                     (yeni_durum, guncel, degisim, simdi, row["id"]),
                 )
+
+    try:
+        sanal_kasa_guncelle(fiyat_haritasi)
+    except Exception as e:
+        logger.warning("Sanal kasa güncelleme hatası: %s", e)
+
+
+def _strateji_etiketi_sec(veri: dict) -> str:
+    if veri.get("altin_dip"):
+        return "🏆 Altın Dip"
+    if veri.get("connors_dip"):
+        return "⚡ Connors Dip"
+    if veri.get("squeeze_durum") == "PATLAMA":
+        return "🔥 Sıkışma Patlaması"
+    if veri.get("uyumsuzluk") == "POZİTİF":
+        return "📈 Pozitif Uyumsuzluk"
+    return "📊 Standart Dip"
+
+
+def _sanal_kasa_bakiye_hesapla(db, para_birimi: str) -> tuple[float, float, int]:
+    """İlgili kasa (TRY/USD) için güncel toplam özsermaye, kullanılabilir nakit ve açık pozisyon sayısını döndürür."""
+    baslangic = SANAL_KASA_BASLANGIC_TRY if para_birimi == "TRY" else SANAL_KASA_BASLANGIC_USD
+    tum = db.fetchall("SELECT durum, tutar, net_kar_tutar FROM sanal_islemler WHERE para_birimi = ?", (para_birimi,))
+    gerceklesen_kar = sum(float(r["net_kar_tutar"] or 0.0) for r in tum if r["durum"] != "ACIK")
+    aciklar = [r for r in tum if r["durum"] == "ACIK"]
+    bagli_tutar = sum(float(r["tutar"] or 0.0) for r in aciklar)
+    ozsermaye = max(0.0, baslangic + gerceklesen_kar)
+    nakit = max(0.0, ozsermaye - bagli_tutar)
+    return ozsermaye, nakit, len(aciklar)
+
+
+def sanal_kasa_islem_ac(veri: dict):
+    """Onaylanan her GÜÇLÜ AL (DİP) sinyalinde komisyonlu otomatik sanal pozisyon açar."""
+    if veri.get("sinyal") != "GÜÇLÜ AL (DİP)" or veri.get("haber_uyarisi"):
+        return
+    fiyat = float(veri.get("fiyat") or 0)
+    if fiyat <= 0:
+        return
+
+    veritabani_baslat()
+    sembol = veri["sembol"]
+    para_birimi = "TRY" if sembol.endswith(".IS") else "USD"
+    etiket = _strateji_etiketi_sec(veri)
+    simdi = veri.get("zaman") or simdi_tr().strftime("%Y-%m-%d %H:%M:%S")
+
+    with db_baglan() as db:
+        acik_var = db.fetchone(
+            "SELECT id FROM sanal_islemler WHERE sembol = ? AND durum = 'ACIK' LIMIT 1",
+            (sembol,),
+        )
+        if acik_var:
+            return
+
+        ozsermaye, nakit, acik_sayi = _sanal_kasa_bakiye_hesapla(db, para_birimi)
+        if acik_sayi >= SANAL_KASA_MAKS_POZISYON:
+            return
+
+        islem_tutari = round(min(nakit, ozsermaye / SANAL_KASA_MAKS_POZISYON), 2)
+        if islem_tutari <= 0:
+            return
+        net_alis_tutari = islem_tutari * (1.0 - SANAL_KASA_KOMISYON_TEK_YON)
+        adet = round(net_alis_tutari / fiyat, 6)
+
+        db.execute(
+            """
+            INSERT INTO sanal_islemler
+            (sembol, piyasa, para_birimi, strateji_etiketi, skor, giris_fiyati, adet, tutar,
+             hedef_1, stop_loss, zirve_fiyat, durum, acilis_zamani)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACIK', ?)
+            """,
+            (
+                sembol,
+                veri.get("piyasa", "Hisse"),
+                para_birimi,
+                etiket,
+                veri.get("skor"),
+                fiyat,
+                adet,
+                islem_tutari,
+                veri.get("hedef_fiyat"),
+                veri.get("stop_loss"),
+                fiyat,
+                simdi,
+            ),
+        )
+
+
+def sanal_kasa_guncelle(fiyat_haritasi: dict[str, float]):
+    """Açık sanal işlemleri hedef, stop, iz süren stop (%3.5 kâr sonrası %2 geri çekilme) ve 72s zaman kilidiyle günceller."""
+    if not fiyat_haritasi:
+        return
+    veritabani_baslat()
+    simdi_dt = simdi_tr()
+    simdi = simdi_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    with db_baglan() as db:
+        aciklar = db.fetchall("SELECT * FROM sanal_islemler WHERE durum = 'ACIK'")
+        for row in aciklar:
+            guncel = fiyat_haritasi.get(row["sembol"])
+            if guncel is None or float(row["giris_fiyati"] or 0) <= 0:
+                continue
+
+            giris = float(row["giris_fiyati"])
+            zirve = max(float(row["zirve_fiyat"] or giris), float(guncel))
+            if zirve > float(row["zirve_fiyat"] or 0):
+                db.execute("UPDATE sanal_islemler SET zirve_fiyat = ? WHERE id = ?", (zirve, row["id"]))
+
+            zirve_kar_yuzde = ((zirve - giris) / giris) * 100.0
+            iz_suren_seviye = max(giris * 1.005, zirve * 0.98) if zirve_kar_yuzde >= 3.5 else None
+
+            yeni_durum = None
+            if row["hedef_1"] and guncel >= float(row["hedef_1"]):
+                yeni_durum = "HEDEF TUTTU"
+            elif iz_suren_seviye is not None and guncel <= iz_suren_seviye:
+                yeni_durum = "İZ SÜREN STOP"
+            elif row["stop_loss"] and guncel <= float(row["stop_loss"]):
+                yeni_durum = "STOP OLDU"
+            elif row.get("acilis_zamani"):
+                try:
+                    acilis_dt = datetime.strptime(str(row["acilis_zamani"])[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TR_TZ)
+                    if (simdi_dt - acilis_dt).total_seconds() >= SINYAL_ZAMAN_ASIMI_SAAT * 3600:
+                        yeni_durum = "ZAMAN AŞIMI"
+                except Exception:
+                    pass
+
+            if yeni_durum:
+                tutar = float(row["tutar"])
+                adet = float(row["adet"])
+                brut_yuzde = round(((guncel - giris) / giris) * 100.0, 2)
+                cikis_net_tutar = (adet * guncel) * (1.0 - SANAL_KASA_KOMISYON_TEK_YON)
+                net_kar_tutar = round(cikis_net_tutar - tutar, 2)
+                net_kar_yuzde = round((net_kar_tutar / tutar) * 100.0, 2) if tutar > 0 else 0.0
+                db.execute(
+                    """
+                    UPDATE sanal_islemler
+                    SET durum = ?, cikis_fiyati = ?, brut_kar_yuzde = ?, net_kar_yuzde = ?,
+                        net_kar_tutar = ?, kapanis_zamani = ?
+                    WHERE id = ?
+                    """,
+                    (yeni_durum, guncel, brut_yuzde, net_kar_yuzde, net_kar_tutar, simdi, row["id"]),
+                )
+
+
+def sanal_kasa_ozeti(limit: int = 50) -> dict:
+    """BIST (TRY) ve Kripto/ABD (USD) sanal kasalarının komisyon sonrası özetini ve strateji kırılımını döndürür."""
+    veritabani_baslat()
+    with db_baglan() as db:
+        tum = db.fetchall("SELECT * FROM sanal_islemler ORDER BY id DESC")
+
+    def kasa_hesapla(para_birimi: str, baslangic: float) -> dict:
+        alt = [r for r in tum if r["para_birimi"] == para_birimi]
+        acik = [r for r in alt if r["durum"] == "ACIK"]
+        kapali = [r for r in alt if r["durum"] != "ACIK"]
+        kazanan = [r for r in kapali if float(r["net_kar_tutar"] or 0) > 0]
+        toplam_kar = round(sum(float(r["net_kar_tutar"] or 0) for r in kapali), 2)
+        brut_kazanc = sum(float(r["net_kar_tutar"] or 0) for r in kapali if float(r["net_kar_tutar"] or 0) > 0)
+        brut_kayip = abs(sum(float(r["net_kar_tutar"] or 0) for r in kapali if float(r["net_kar_tutar"] or 0) < 0))
+        net_kf = round(brut_kazanc / brut_kayip, 2) if brut_kayip > 0 else (None if brut_kazanc == 0 else 9.99)
+        bakiye = round(baslangic + toplam_kar, 2)
+        return {
+            "para_birimi": "₺" if para_birimi == "TRY" else "$",
+            "baslangic": baslangic,
+            "guncel_bakiye": bakiye,
+            "net_kar_tutar": toplam_kar,
+            "net_kar_yuzde": round((toplam_kar / baslangic) * 100.0, 2) if baslangic > 0 else 0.0,
+            "acik_adet": len(acik),
+            "kapali_adet": len(kapali),
+            "basari_orani": round((len(kazanan) / len(kapali)) * 100) if kapali else None,
+            "net_kar_faktoru": net_kf,
+        }
+
+    # Strateji etiketi bazlı karne
+    gruplar: dict[str, list[dict]] = {}
+    for r in tum:
+        if r["durum"] != "ACIK":
+            gruplar.setdefault(r["strateji_etiketi"], []).append(r)
+    strateji_kirilimi = []
+    for etiket, liste in gruplar.items():
+        w = sum(1 for x in liste if float(x["net_kar_yuzde"] or 0) > 0)
+        ort = round(sum(float(x["net_kar_yuzde"] or 0) for x in liste) / len(liste), 2)
+        strateji_kirilimi.append({
+            "etiket": etiket,
+            "adet": len(liste),
+            "basari_orani": round((w / len(liste)) * 100),
+            "ort_net_getiri": ort,
+        })
+    strateji_kirilimi.sort(key=lambda x: x["ort_net_getiri"], reverse=True)
+
+    return {
+        "komisyon_gidis_donus_yuzde": round(SANAL_KASA_KOMISYON_TEK_YON * 200, 2),
+        "bist": kasa_hesapla("TRY", SANAL_KASA_BASLANGIC_TRY),
+        "usd": kasa_hesapla("USD", SANAL_KASA_BASLANGIC_USD),
+        "strateji_kirilimi": strateji_kirilimi,
+        "veriler": tum[:limit],
+    }
 
 
 def sinyal_gecmisi_ozeti(limit: int = 50) -> dict:
@@ -2190,6 +2418,21 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
             satirlar.append(f"• <b>{s['sembol']}</b> {s['sinyal']} @ {s['giris_fiyati']} → <b>{s['durum']}</b>{getiri_ek}")
         return "\n".join(satirlar)
 
+    if komut == "/sanal":
+        sk = sanal_kasa_ozeti(limit=8)
+        b, u = sk["bist"], sk["usd"]
+        satirlar = [
+            f"🧪 <b>Otomatik Sanal Kasa</b> (Komisyon: %{sk['komisyon_gidis_donus_yuzde']} dahil)",
+            f"🇹🇷 <b>BIST:</b> {b['guncel_bakiye']:,.0f} ₺ ({'+' if b['net_kar_yuzde'] >= 0 else ''}%{b['net_kar_yuzde']}) | Açık: {b['acik_adet']} | Kapalı: {b['kapali_adet']} | Net KF: {b['net_kar_faktoru'] or '-'}",
+            f"🌐 <b>Kripto/ABD:</b> {u['guncel_bakiye']:,.0f} $ ({'+' if u['net_kar_yuzde'] >= 0 else ''}%{u['net_kar_yuzde']}) | Açık: {u['acik_adet']} | Kapalı: {u['kapali_adet']} | Net KF: {u['net_kar_faktoru'] or '-'}",
+        ]
+        if sk["strateji_kirilimi"]:
+            satirlar.append("")
+            satirlar.append("<b>Strateji Etiket Karnesi:</b>")
+            for st in sk["strateji_kirilimi"][:4]:
+                satirlar.append(f"• {st['etiket']}: %{st['basari_orani']} ({st['adet']} işlem) | Ort. {'+' if st['ort_net_getiri'] >= 0 else ''}%{st['ort_net_getiri']}")
+        return "\n".join(satirlar)
+
     if komut == "/dip":
         sonuclar = await asyncio.to_thread(firsat_evrenini_tara, "TUMU", TARAMA_ZAMAN_DILIMI, False)
         return firsat_listesi_mesaji("🔍 En Güçlü 5 Dip & Alım Fırsatı (BIST + Kripto + ABD)", sonuclar, 5)
@@ -2974,6 +3217,11 @@ def firsatlari_tara(kategori: str = "TUMU", zaman_dilimi: str = "1h", zorla: boo
 @app.get("/sinyal-gecmisi")
 def sinyal_gecmisini_getir(limit: int = 50):
     return sinyal_gecmisi_ozeti(limit=limit)
+
+
+@app.get("/sanal-kasa")
+def sanal_kasa_getir(limit: int = 50):
+    return sanal_kasa_ozeti(limit=limit)
 
 
 @app.get("/alarmlar")

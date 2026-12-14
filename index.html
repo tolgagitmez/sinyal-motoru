@@ -85,6 +85,7 @@
             <button onclick="modDegistir('GECMIS')" id="mod-GECMIS" class="mod-btn flex-1 sm:flex-none text-slate-300 hover:bg-slate-800 px-4 py-2.5 rounded-xl text-sm font-semibold transition">
                 📜 Sinyal Geçmişi
             </button>
+                <button onclick="modDegistir('SANAL')" id="mod-SANAL" class="mod-btn flex-1 sm:flex-none text-slate-300 hover:bg-slate-800 px-4 py-2.5 rounded-xl text-sm font-semibold transition">🧪 Sanal Kasa</button>
         </div>
 
         <!-- Takip Listem Kontrolleri -->
@@ -146,6 +147,7 @@
 
         <!-- Sinyal Geçmişi Performans Özeti -->
         <div id="gecmisOzet" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6"></div>
+        <div id="sanalOzet" class="hidden space-y-4 mb-6"></div>
 
         <!-- Hata / Bilgi Kutusu -->
         <div id="hataKutusu" class="hidden bg-red-900/40 border border-red-700 text-red-200 p-4 rounded-xl mb-6 text-sm"></div>
@@ -815,6 +817,7 @@
             document.getElementById("firsatKontroller").classList.toggle("hidden", mod !== "FIRSAT");
             document.getElementById("portfoyOzet").classList.toggle("hidden", mod !== "POZISYON");
             document.getElementById("gecmisOzet").classList.toggle("hidden", mod !== "GECMIS");
+            document.getElementById("sanalOzet").classList.toggle("hidden", mod !== "SANAL");
             aktifSekmeyiYenile(false);
         }
 
@@ -834,6 +837,7 @@
             if (aktifMod === "TAKIP") verileriCek();
             else if (aktifMod === "FIRSAT") firsatlariCek(zorla);
             else if (aktifMod === "POZISYON") pozisyonlariCek();
+            else if (aktifMod === "SANAL") sanalKasaCek();
             else gecmisiCek();
         }
 
@@ -1334,6 +1338,50 @@
             }).join("");
         }
 
+        let sanalKasaVerisi = { bist: {}, usd: {}, strateji_kirilimi: [], veriler: [] };
+
+        async function sanalKasaCek() {
+            try {
+                const res = await fetch(`${API_URL}/sanal-kasa?limit=60`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                sanalKasaVerisi = await res.json();
+                sanalKasaCiz();
+            } catch (err) {
+                console.error("Sanal kasa alınamadı:", err);
+            }
+        }
+
+        function sanalKasaCiz() {
+            const alan = document.getElementById("kartAlani");
+            const ozetEl = document.getElementById("sanalOzet");
+            document.getElementById("ozetKutusu").classList.add("hidden");
+            const b = sanalKasaVerisi.bist || {}, u = sanalKasaVerisi.usd || {};
+            const strat = sanalKasaVerisi.strateji_kirilimi || [], veriler = sanalKasaVerisi.veriler || [];
+            const kasaKart = (baslik, k) => {
+                const para = k.para_birimi || "";
+                const yuzde = k.net_kar_yuzde ?? 0;
+                const renk = yuzde >= 0 ? "text-emerald-400" : "text-rose-400";
+                return `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                    <div class="flex items-center justify-between"><span class="text-xs font-semibold text-slate-400">${baslik}</span><span class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">Komisyon %${sanalKasaVerisi.komisyon_gidis_donus_yuzde ?? 0.4} dahil</span></div>
+                    <div class="text-2xl font-bold text-white mt-1.5">${Number(k.guncel_bakiye || 0).toLocaleString("tr-TR")} ${para} <span class="text-sm font-semibold ${renk}">(${yuzde >= 0 ? "+" : ""}%${yuzde})</span></div>
+                    <div class="text-xs text-slate-400 mt-2 flex flex-wrap gap-3"><span>Açık: <b class="text-blue-300">${k.acik_adet || 0}</b></span><span>Kapalı: <b class="text-white">${k.kapali_adet || 0}</b></span><span>Başarı: <b class="text-emerald-300">${k.basari_orani !== null && k.basari_orani !== undefined ? "%" + k.basari_orani : "-"}</b></span><span>Net KF: <b class="text-amber-300">${k.net_kar_faktoru ?? "-"}</b></span></div>
+                </div>`;
+            };
+            const stratHtml = strat.length ? `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-4"><div class="text-xs font-semibold text-slate-400 mb-2">Strateji Etiket Karnesi (Komisyon Sonrası)</div><div class="flex flex-wrap gap-2">${strat.map(s => `<span class="text-xs px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200">${s.etiket}: <b>%${s.basari_orani}</b> (${s.adet}) • <b class="${s.ort_net_getiri >= 0 ? "text-emerald-400" : "text-rose-400"}">${s.ort_net_getiri >= 0 ? "+" : ""}%${s.ort_net_getiri}</b></span>`).join("")}</div></div>` : "";
+            ozetEl.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">${kasaKart("🇹🇷 BIST Sanal Kasa (100.000 ₺)", b)}${kasaKart("🌐 Kripto / ABD Sanal Kasa (10.000 $)", u)}</div>${stratHtml}`;
+
+            if (veriler.length === 0) {
+                alan.innerHTML = `<div class="col-span-full text-center py-12 text-slate-400 bg-slate-900/50 rounded-2xl border border-slate-800">Henüz otomatik açılmış sanal kasa işlemi yok. Yeni Skor 90+ GÜÇLÜ AL sinyali geldiğinde burada otomatik takip başlar.</div>`;
+                return;
+            }
+            alan.innerHTML = `<div class="col-span-full overflow-x-auto bg-slate-900 border border-slate-800 rounded-2xl"><table class="w-full text-left text-xs"><thead class="bg-slate-950/60 text-slate-400 uppercase border-b border-slate-800"><tr><th class="px-4 py-3">Sembol</th><th class="px-4 py-3">Etiket</th><th class="px-4 py-3">Giriş / Çıkış</th><th class="px-4 py-3">Tutar</th><th class="px-4 py-3">Durum</th><th class="px-4 py-3">Net Kâr</th><th class="px-4 py-3">Tarih</th></tr></thead><tbody class="divide-y divide-slate-800/70">${veriler.map(s => {
+                const para = s.para_birimi === "TRY" ? "₺" : "$";
+                const dRenk = (s.durum === "HEDEF TUTTU" || s.durum === "İZ SÜREN STOP") ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : (s.durum === "ACIK" ? "bg-blue-500/15 text-blue-300 border-blue-500/30" : (s.durum === "ZAMAN AŞIMI" ? "bg-amber-500/20 text-amber-300 border-amber-500/40" : "bg-rose-500/20 text-rose-300 border-rose-500/40"));
+                const netTxt = s.net_kar_yuzde !== null && s.net_kar_yuzde !== undefined ? `<span class="font-bold ${s.net_kar_yuzde >= 0 ? "text-emerald-400" : "text-rose-400"}">${s.net_kar_yuzde >= 0 ? "+" : ""}%${s.net_kar_yuzde} (${s.net_kar_tutar >= 0 ? "+" : ""}${s.net_kar_tutar} ${para})</span>` : "-";
+                return `<tr class="hover:bg-slate-800/50 transition"><td class="px-4 py-3 font-bold text-white">${s.sembol}</td><td class="px-4 py-3 text-slate-200">${s.strateji_etiketi}</td><td class="px-4 py-3">${s.giris_fiyati} / ${s.cikis_fiyati ?? "-"} ${para}</td><td class="px-4 py-3 text-slate-300">${Number(s.tutar).toLocaleString("tr-TR")} ${para}</td><td class="px-4 py-3"><span class="px-2 py-0.5 rounded border font-semibold ${dRenk}">${s.durum}</span></td><td class="px-4 py-3">${netTxt}</td><td class="px-4 py-3 text-slate-400">${s.acilis_zamani}</td></tr>`;
+            }).join("")}</tbody></table></div>`;
+        }
+
         function gecmisTablosuCiz() {
             const alan = document.getElementById("kartAlani");
             const ozetEl = document.getElementById("gecmisOzet");
@@ -1371,6 +1419,7 @@
         function ekraniCiz() {
             if (aktifMod === "POZISYON") { pozisyonKartlariCiz(); return; }
             if (aktifMod === "GECMIS") { gecmisTablosuCiz(); return; }
+            if (aktifMod === "SANAL") { sanalKasaCiz(); return; }
             const alan = document.getElementById("kartAlani");
             const kaynak = aktifMod === "FIRSAT" ? firsatVerileri : takipVerileri;
             ozetKutusuCiz(kaynak);
@@ -1412,6 +1461,7 @@
             if (aktifMod === "TAKIP") verileriCek();
             else if (aktifMod === "POZISYON") pozisyonlariCek();
             else if (aktifMod === "GECMIS") gecmisiCek();
+            else if (aktifMod === "SANAL") sanalKasaCek();
         }, 60000);
     </script>
 </body>
