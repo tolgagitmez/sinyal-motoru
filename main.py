@@ -2418,6 +2418,54 @@ async def telegram_komut_isle(metin: str, gonderen_chat_id: str) -> str | None:
             satirlar.append(f"• <b>{s['sembol']}</b> {s['sinyal']} @ {s['giris_fiyati']} → <b>{s['durum']}</b>{getiri_ek}")
         return "\n".join(satirlar)
 
+    if komut == "/duyuru":
+        yonetici_idler = set()
+        if TELEGRAM_CHAT_ID:
+            yonetici_idler.add(str(TELEGRAM_CHAT_ID).strip())
+        with db_baglan() as db:
+            tolga_row = db.fetchone("SELECT telegram_chat_id FROM profiller WHERE ad = 'tolga' LIMIT 1")
+            if tolga_row and tolga_row.get("telegram_chat_id"):
+                yonetici_idler.add(str(tolga_row["telegram_chat_id"]).strip())
+        if str(gonderen_chat_id).strip() not in yonetici_idler:
+            return "⛔ Bu komutu yalnızca sistem yöneticisi kullanabilir."
+
+        icerik = metin[len(parcalar[0]):].strip()
+        if not icerik:
+            return (
+                "📢 <b>Duyuru Kullanımı:</b>\n"
+                "• Hazır güncelleme duyurusu için: <code>/duyuru guncelleme</code>\n"
+                "• Özel mesaj için: <code>/duyuru Mesajınız buraya</code>"
+            )
+
+        if icerik.lower() in ("guncelleme", "güncelleme", "v3"):
+            duyuru_metni = (
+                "🚀 <b>Akıllı Dip &amp; Hedef Motoru Güncellendi!</b>\n\n"
+                "Son günlerdeki canlı verilere göre sistemi daha seçici ve güvenilir hale getirdik:\n\n"
+                "🎯 <b>Daha İsabetli Alım Sinyalleri:</b> Yalnızca gerçekten dip seviyesine inmiş ve en güçlü onayı almış fırsatlar bildiriliyor; erken ve zayıf uyarılar filtrelendi.\n"
+                "🔕 <b>Tekrar Mesaj Koruması:</b> Aynı hisse veya coin için 24 saat içinde üst üste aynı bildirim gelmeyecek.\n"
+                "📰 <b>Haber Risk Kalkanı:</b> Bedelli, zarar, dava veya hack gibi olumsuz haber akışı olan kâğıtlarda sistem otomatik fren yapıp uyarı verecek.\n"
+                "⏱️ <b>72 Saat Zaman Kilidi &amp; Akıllı SAT:</b> Yatayda bekleyen açık sinyaller 72 saatte otomatik kapanacak; SAT sinyalleri de oynaklığa göre gerçekçi hedef/stop ile izlenecek.\n"
+                "🧪 <b>Yeni — Otomatik Sanal Kasa:</b> Onaylanan dip fırsatları komisyon dahil sanal kasada otomatik test ediliyor. Web paneldeki <b>🧪 Sanal Kasa</b> sekmesinden veya buradan <code>/sanal</code> yazarak canlı görebilirsin."
+            )
+        else:
+            duyuru_metni = f"📢 <b>Sistem Duyurusu</b>\n\n{icerik}"
+
+        hedefler = set()
+        if TELEGRAM_CHAT_ID:
+            hedefler.add(str(TELEGRAM_CHAT_ID).strip())
+        with db_baglan() as db:
+            for row in db.fetchall("SELECT telegram_chat_id FROM profiller WHERE telegram_chat_id IS NOT NULL"):
+                cid = str(row["telegram_chat_id"] or "").strip()
+                if cid:
+                    hedefler.add(cid)
+
+        gonderilen = 0
+        for cid in hedefler:
+            ok = await telegram_direkt_mesaj_gonder(duyuru_metni, chat_id=cid)
+            if ok:
+                gonderilen += 1
+        return f"✅ Duyuru <b>{gonderilen}/{len(hedefler)}</b> kullanıcıya başarıyla gönderildi."
+
     if komut == "/sanal":
         sk = sanal_kasa_ozeti(limit=8)
         b, u = sk["bist"], sk["usd"]
