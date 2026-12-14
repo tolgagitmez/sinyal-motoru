@@ -1359,7 +1359,7 @@
                         <tbody class="divide-y divide-slate-800/70">
                             ${veriler.map(s => {
                                 const para = s.sembol.endsWith(".IS") ? "₺" : "$";
-                                const durumRenk = s.durum.includes("TUTTU") ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : (s.durum === "ACIK" ? "bg-blue-500/15 text-blue-300 border-blue-500/30" : "bg-rose-500/20 text-rose-300 border-rose-500/40");
+                                const durumRenk = s.durum.includes("TUTTU") ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" : (s.durum === "ACIK" ? "bg-blue-500/15 text-blue-300 border-blue-500/30" : (s.durum === "ZAMAN AŞIMI" ? "bg-amber-500/20 text-amber-300 border-amber-500/40" : "bg-rose-500/20 text-rose-300 border-rose-500/40"));
                                 const getiriTxt = s.getiri_yuzde !== null && s.getiri_yuzde !== undefined ? `<span class="font-bold ${s.getiri_yuzde >= 0 ? "text-emerald-400" : "text-rose-400"}">${s.getiri_yuzde >= 0 ? "+" : ""}%${s.getiri_yuzde}</span>` : "-";
                                 return `<tr onclick="grafikAc('${s.sembol}', '${s.piyasa}')" class="hover:bg-slate-800/50 cursor-pointer transition"><td class="px-4 py-3 font-bold text-white">${s.sembol}</td><td class="px-4 py-3">${s.sinyal}</td><td class="px-4 py-3 font-semibold">${s.skor ?? "-"}</td><td class="px-4 py-3">${s.giris_fiyati} ${para}</td><td class="px-4 py-3 text-slate-300">${s.hedef_1 ?? "-"} / ${s.stop_loss ?? "-"}</td><td class="px-4 py-3"><span class="px-2 py-0.5 rounded border font-semibold ${durumRenk}">${s.durum}</span></td><td class="px-4 py-3">${getiriTxt}</td><td class="px-4 py-3 text-slate-400">${s.zaman}</td></tr>`;
                             }).join("")}

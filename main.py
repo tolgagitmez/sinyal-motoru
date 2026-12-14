@@ -62,6 +62,49 @@ DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 VARSAYILAN_PROFIL = "genel"
 BILDIRIM_SINYALLERI = {"GÜÇLÜ AL (DİP)", "GÜÇLÜ SAT (TEPE)"}
+SINYAL_ZAMAN_ASIMI_SAAT = 72
+SINYAL_TEKRAR_ENGEL_SAAT = 24
+HABER_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+RISKLI_HABER_KELIMELERI = (
+    "bedelli", "zarar", "soruşturma", "sorusturma", "brüt takas", "brut takas",
+    "tedbir", "dava", "iflas", "konkordato", "haciz", "hack", "exploit",
+    "delist", "bankruptcy", "lawsuit", "fraud", "sec charges", "insolvency",
+)
+
+
+def haber_risk_kontrol(sembol: str, piyasa: str) -> dict:
+    """Son 48 saatlik haber başlıklarında yüksek riskli temel/KAP uyarısı tarar (30 dk önbellekli)."""
+    anahtar = (piyasa, sembol)
+    simdi_ts = time.time()
+    cached = HABER_CACHE.get(anahtar)
+    if cached and (simdi_ts - cached[0]) < 1800:
+        return cached[1]
+    sonuc = {"riskli": False, "baslik": None, "kelime": None}
+    try:
+        yf_sembol = sembol.replace("/USDT", "-USD") if piyasa == "Kripto" else sembol
+        haberler = yf.Ticker(yf_sembol).news or []
+        sinir_ts = simdi_ts - 48 * 3600
+        for h in haberler[:10]:
+            icerik = h.get("content") if isinstance(h, dict) and isinstance(h.get("content"), dict) else h
+            if not isinstance(icerik, dict):
+                continue
+            baslik = str(icerik.get("title") or h.get("title") or "").strip()
+            if not baslik:
+                continue
+            yayin_ts = h.get("providerPublishTime")
+            if isinstance(yayin_ts, (int, float)) and yayin_ts < sinir_ts:
+                continue
+            kucuk = baslik.lower()
+            for kw in RISKLI_HABER_KELIMELERI:
+                if kw in kucuk:
+                    sonuc = {"riskli": True, "baslik": baslik[:110], "kelime": kw}
+                    break
+            if sonuc["riskli"]:
+                break
+    except Exception:
+        pass
+    HABER_CACHE[anahtar] = (simdi_ts, sonuc)
+    return sonuc
 
 # Spam engellemek için (hedef_chat, sembol, olay) -> son bildirim zamanı kaydı
 telegram_gonderim_gecmisi: dict[tuple[str, str, str], datetime] = {}
@@ -629,15 +672,19 @@ def alarmlari_yukle(profil: str | None = VARSAYILAN_PROFIL, sadece_aktif: bool =
 
 
 def sinyal_gecmisine_kaydet(veri: dict):
-    """GÜÇLÜ AL / GÜÇLÜ SAT sinyallerini 6 saatlik tekilleştirme ile veritabanına kaydeder."""
+    """GÜÇLÜ AL / GÜÇLÜ SAT sinyallerini aktif kayıt ve 24 saatlik tekilleştirme kilidiyle kaydeder."""
     if veri.get("sinyal") not in BILDIRIM_SINYALLERI:
         return
 
     veritabani_baslat()
-    esik = (simdi_tr() - timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S")
+    esik = (simdi_tr() - timedelta(hours=SINYAL_TEKRAR_ENGEL_SAAT)).strftime("%Y-%m-%d %H:%M:%S")
     with db_baglan() as db:
         var_mi = db.fetchone(
-            "SELECT id FROM sinyal_gecmisi WHERE sembol = ? AND sinyal = ? AND zaman >= ? LIMIT 1",
+            """
+            SELECT id FROM sinyal_gecmisi
+            WHERE sembol = ? AND sinyal = ? AND (durum = 'ACIK' OR zaman >= ?)
+            LIMIT 1
+            """,
             (veri["sembol"], veri["sinyal"], esik),
         )
         if var_mi:
@@ -664,11 +711,12 @@ def sinyal_gecmisine_kaydet(veri: dict):
 
 
 def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
-    """Veritabanındaki ACIK sinyalleri güncel fiyatlarla karşılaştırıp hedef/stop durumunu günceller."""
+    """Veritabanındaki ACIK sinyalleri hedef, stop (ATR dahil) ve 72 saatlik zaman kilidiyle günceller."""
     if not fiyat_haritasi:
         return
     veritabani_baslat()
-    simdi = simdi_tr().strftime("%Y-%m-%d %H:%M:%S")
+    simdi_dt = simdi_tr()
+    simdi = simdi_dt.strftime("%Y-%m-%d %H:%M:%S")
 
     with db_baglan() as db:
         aciklar = db.fetchall("SELECT * FROM sinyal_gecmisi WHERE durum = 'ACIK'")
@@ -678,7 +726,8 @@ def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
                 continue
 
             giris = float(row["giris_fiyati"])
-            degisim = round(((guncel - giris) / giris) * 100, 2)
+            ham_degisim = round(((guncel - giris) / giris) * 100, 2)
+            degisim = ham_degisim
             yeni_durum = None
 
             if "AL" in row["sinyal"]:
@@ -687,12 +736,32 @@ def acik_sinyalleri_degerlendir(fiyat_haritasi: dict[str, float]):
                 elif row["stop_loss"] and guncel <= float(row["stop_loss"]):
                     yeni_durum = "STOP OLDU"
             elif "SAT" in row["sinyal"]:
-                if degisim <= -3.0:
-                    yeni_durum = "DÜŞÜŞ TUTTU"
-                    degisim = abs(degisim)
-                elif degisim >= 4.0:
-                    yeni_durum = "TERSTE KALDI"
-                    degisim = -abs(degisim)
+                # Yeni ATR hedefli SAT kayıtları hedef_1 (aşağı) / stop_loss (yukarı) üzerinden değerlendirilir
+                if row["hedef_1"] and row["stop_loss"]:
+                    if guncel <= float(row["hedef_1"]):
+                        yeni_durum = "DÜŞÜŞ TUTTU"
+                        degisim = abs(ham_degisim)
+                    elif guncel >= float(row["stop_loss"]):
+                        yeni_durum = "TERSTE KALDI"
+                        degisim = -abs(ham_degisim)
+                else:
+                    # Eski NULL SAT kayıtları için dengeli 1:1.25 yedek kuralı
+                    if ham_degisim <= -2.5:
+                        yeni_durum = "DÜŞÜŞ TUTTU"
+                        degisim = abs(ham_degisim)
+                    elif ham_degisim >= 2.0:
+                        yeni_durum = "TERSTE KALDI"
+                        degisim = -abs(ham_degisim)
+
+            # 72 saatlik Zaman Kilidi (Time-Stop): hedef/stop görmeden bekleyen sinyalleri kapat
+            if not yeni_durum and row.get("zaman"):
+                try:
+                    kayit_dt = datetime.strptime(str(row["zaman"])[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=TR_TZ)
+                    if (simdi_dt - kayit_dt).total_seconds() >= SINYAL_ZAMAN_ASIMI_SAAT * 3600:
+                        yeni_durum = "ZAMAN AŞIMI"
+                        degisim = -ham_degisim if "SAT" in row["sinyal"] else ham_degisim
+                except Exception:
+                    pass
 
             if yeni_durum:
                 db.execute(
@@ -715,6 +784,7 @@ def sinyal_gecmisi_ozeti(limit: int = 50) -> dict:
         toplam = len(tum)
         basarili = sum(1 for r in tum if r["durum"] in ("HEDEF TUTTU", "DÜŞÜŞ TUTTU"))
         basarisiz = sum(1 for r in tum if r["durum"] in ("STOP OLDU", "TERSTE KALDI"))
+        zaman_asimi = sum(1 for r in tum if r["durum"] == "ZAMAN AŞIMI")
         acik = sum(1 for r in tum if r["durum"] == "ACIK")
         kapali = basarili + basarisiz
         getiriler = [float(r["getiri_yuzde"]) for r in tum if r["getiri_yuzde"] is not None]
@@ -724,6 +794,7 @@ def sinyal_gecmisi_ozeti(limit: int = 50) -> dict:
             "toplam": toplam,
             "basarili": basarili,
             "basarisiz": basarisiz,
+            "zaman_asimi": zaman_asimi,
             "acik": acik,
             "basari_orani": round((basarili / kapali) * 100) if kapali > 0 else None,
             "ort_getiri": round(sum(getiriler) / len(getiriler), 2) if getiriler else None,
@@ -1400,7 +1471,18 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
     )
     zayif_karne = bool((backtest.get("sinyal_sayisi", 0) >= 5 and (backtest.get("basari_orani") or 0) < 40) or canli_etki["engel"])
 
-    if (rsi <= 30 and ham_fiyat <= bb_alt * 1.01) or (skor >= 80 and rsi <= 48):
+    # SAT (Tepe) için ATR + Swing High tabanlı 1:1.5 R/R hedef ve stop
+    high_serisi = df["high"] if "high" in df.columns else df["close"]
+    son_10_tepe = float(high_serisi.tail(10).max())
+    sat_atr_stop = ham_fiyat + max(ham_fiyat * 0.02, min(atr * 1.8, ham_fiyat * 0.08))
+    sat_swing_stop = son_10_tepe * 1.008
+    sat_dinamik_stop = min(ham_fiyat * 1.08, max(sat_atr_stop, sat_swing_stop))
+    sat_risk = max(sat_dinamik_stop - ham_fiyat, ham_fiyat * 0.02)
+    sat_dinamik_hedef_1 = max(ham_fiyat * 0.70, ham_fiyat - max(sat_risk * 1.5, atr * 2.5))
+    sat_dinamik_hedef_2 = max(ham_fiyat * 0.65, sat_dinamik_hedef_1 - max(ham_fiyat * 0.02, atr * 1.5))
+
+    # GÜÇLÜ AL için canlı veri kalibrasyonu: Skor >= 90 ve sert RSI <= 38 sınırı
+    if (rsi <= 28 and ham_fiyat <= bb_alt * 1.01 and skor >= 82) or (skor >= 90 and rsi <= 38):
         if mtf["dusen_bicak"] and uyumsuzluk != "POZİTİF":
             sinyal = "AL BÖLGESİ"
         elif zayif_karne:
@@ -1414,20 +1496,27 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         else:
             sinyal = "GÜÇLÜ AL (DİP)"
         hedef, hedef_2, stop_loss = round(dinamik_hedef_1, basamak), round(dinamik_hedef_2, basamak), round(dinamik_stop, basamak)
-    elif rsi <= 35 or (skor >= 72 and rsi <= 48):
+    elif rsi <= 35 or (skor >= 75 and rsi <= 45):
         sinyal = "AL BÖLGESİ"
         hedef, hedef_2, stop_loss = round(dinamik_hedef_1, basamak), round(dinamik_hedef_2, basamak), round(dinamik_stop, basamak)
     elif rsi >= 70 and ham_fiyat >= bb_ust * 0.99:
-        sinyal, hedef, hedef_2, stop_loss = "GÜÇLÜ SAT (TEPE)", None, None, None
+        sinyal = "GÜÇLÜ SAT (TEPE)"
+        hedef, hedef_2, stop_loss = round(sat_dinamik_hedef_1, basamak), round(sat_dinamik_hedef_2, basamak), round(sat_dinamik_stop, basamak)
     elif rsi >= 65 or (uyumsuzluk == "NEGATİF" and rsi >= 58):
-        sinyal, hedef, hedef_2, stop_loss = "SAT BÖLGESİ", None, None, None
+        sinyal = "SAT BÖLGESİ"
+        hedef, hedef_2, stop_loss = round(sat_dinamik_hedef_1, basamak), round(sat_dinamik_hedef_2, basamak), round(sat_dinamik_stop, basamak)
     else:
         sinyal = "NÖTR"
         hedef, hedef_2, stop_loss = round(dinamik_hedef_1, basamak), round(dinamik_hedef_2, basamak), round(dinamik_stop, basamak)
 
-    potansiyel_yuzde = round(((hedef - ham_fiyat) / ham_fiyat) * 100, 1) if hedef and ham_fiyat > 0 else None
-    risk = (ham_fiyat - stop_loss) if stop_loss else None
-    odul = (hedef - ham_fiyat) if hedef else None
+    if "SAT" in sinyal and hedef and stop_loss and ham_fiyat > 0:
+        potansiyel_yuzde = round(((ham_fiyat - hedef) / ham_fiyat) * 100, 1)
+        risk = stop_loss - ham_fiyat
+        odul = ham_fiyat - hedef
+    else:
+        potansiyel_yuzde = round(((hedef - ham_fiyat) / ham_fiyat) * 100, 1) if hedef and ham_fiyat > 0 else None
+        risk = (ham_fiyat - stop_loss) if stop_loss else None
+        odul = (hedef - ham_fiyat) if hedef else None
     risk_odul = round(odul / risk, 2) if risk and odul and risk > 0 else None
     if not nedenler:
         nedenler.append("Fiyat dengeli bölgede seyrediyor")
@@ -1462,6 +1551,8 @@ def sinyal_uret(sembol: str, piyasa: str, df: pd.DataFrame, benchmark_degisim: f
         "altin_dip": False,
         "donus_onayi": donus_onayi,
         "zayif_karne": zayif_karne,
+        "direnc_duvari": direnc_duvari,
+        "haber_uyarisi": None,
         "rsi2": rsi2,
         "connors_dip": connors_dip,
         "squeeze_durum": squeeze_durum,
@@ -1513,15 +1604,31 @@ def tek_sembol_analiz(sembol: str, piyasa: str, zaman_dilimi: str = "1h") -> dic
             sonuc = sinyal_uret(sembol, piyasa, df, benchmark_degisim=bm)
 
         # Çoklu Zaman Dilimi "Altın Dip" Onayı (1s/4s + Günlük RSI/Destek uyumu)
-        if zaman_dilimi != "1d" and "AL" in sonuc.get("sinyal", "") and (sonuc.get("skor") or 0) >= 70:
+        if zaman_dilimi != "1d" and "AL" in sonuc.get("sinyal", "") and (sonuc.get("skor") or 0) >= 75:
             g_onay = gunluk_dip_onayi_getir(sembol, piyasa)
             sonuc["gunluk_rsi"] = g_onay.get("gunluk_rsi")
             if g_onay.get("onay"):
                 sonuc["altin_dip"] = True
                 sonuc["skor"] = min(100, int(sonuc["skor"]) + 6)
                 sonuc["nedenler"] = [f"🏆 Altın Dip (Günlük RSI: {g_onay['gunluk_rsi']})"] + list(sonuc.get("nedenler") or [])
-                if sonuc["skor"] >= 80 and not sonuc.get("dusen_bicak") and sonuc.get("donus_onayi") and not sonuc.get("zayif_karne"):
+                if (
+                    sonuc["skor"] >= 90
+                    and (sonuc.get("rsi") or 50) <= 38
+                    and not sonuc.get("dusen_bicak")
+                    and not sonuc.get("direnc_duvari")
+                    and sonuc.get("donus_onayi")
+                    and not sonuc.get("zayif_karne")
+                ):
                     sonuc["sinyal"] = "GÜÇLÜ AL (DİP)"
+
+        # Haber & KAP Risk Kalkanı (sadece güçlü dip adaylarında son 48s riskli başlık taraması)
+        if sonuc.get("sinyal") == "GÜÇLÜ AL (DİP)":
+            haber = haber_risk_kontrol(sembol, piyasa)
+            if haber.get("riskli"):
+                sonuc["haber_uyarisi"] = haber["baslik"]
+                sonuc["skor"] = max(0, int(sonuc["skor"]) - 10)
+                sonuc["sinyal"] = "AL BÖLGESİ"
+                sonuc["nedenler"] = [f"⚠️ 📰 Riskli Haber ({haber['kelime']}): {haber['baslik']}"] + list(sonuc.get("nedenler") or [])
         return sonuc
     except Exception as e:
         logger.warning("%s tarama hatası (%s): %s", piyasa, sembol, e)
@@ -1632,6 +1739,8 @@ def telegram_mesaji_hazirla(veri: dict) -> str:
         satirlar.append("🔥 <b>TTM Squeeze:</b> Sıkışma Yukarı Patladı!")
     if veri.get("vwap20") is not None:
         satirlar.append(f"💧 <b>VWAP:</b> {veri['vwap20']} {para_birimi} | <b>MFI (Para Akışı):</b> {veri.get('mfi', '-')}")
+    if veri.get("haber_uyarisi"):
+        satirlar.append(f"⚠️ <b>📰 Riskli Haber:</b> {veri['haber_uyarisi']}")
     if veri.get("nedenler"):
         satirlar.append(f"💡 <b>Neden:</b> {', '.join(veri['nedenler'][:2])}")
     satirlar.append(f"🕒 <b>Zaman:</b> {veri['zaman']}")
@@ -2596,20 +2705,35 @@ def piyasa_freni_aktif_mi(sembol: str, piyasa: str) -> bool:
 
 
 def alim_bildirimine_uygun_mu(item: dict) -> bool:
-    """Sadece dönüş onaylı, karnesi güçlü ve piyasa rejimine uyan dip sinyallerine bildirim izni verir."""
-    if "hata" in item or item.get("dusen_bicak") or item.get("zayif_karne"):
+    """Sadece Skor 90+, RSI <= 38, dönüş onaylı, habersiz/dirençsiz ve piyasa rejimine uyan sinyallere izin verir."""
+    if "hata" in item or item.get("dusen_bicak") or item.get("zayif_karne") or item.get("direnc_duvari") or item.get("haber_uyarisi"):
         return False
     sinyal = item.get("sinyal", "")
     skor = int(item.get("skor") or 0)
+    rsi = float(item.get("rsi") if item.get("rsi") is not None else 50.0)
+    sembol = item.get("sembol", "")
+    piyasa = item.get("piyasa", "Hisse")
+
     if sinyal == "GÜÇLÜ SAT (TEPE)":
         return True
-    if "AL" not in sinyal or not item.get("donus_onayi", True):
+    if sinyal != "GÜÇLÜ AL (DİP)" or not item.get("donus_onayi", True):
         return False
-    if item["sembol"].endswith(".IS") and bist_acilis_gurultusu_mu():
+    if rsi > 38.0:
         return False
-    if piyasa_freni_aktif_mi(item["sembol"], item.get("piyasa", "Hisse")):
+    if sembol.endswith(".IS") and bist_acilis_gurultusu_mu():
+        return False
+
+    # ABD hisseleri için ekstra sıkı filtre (canlı veride yüksek stop riski)
+    if piyasa == "Hisse" and not sembol.endswith(".IS"):
+        return skor >= 90 and rsi <= 35.0 and (bool(item.get("altin_dip")) or item.get("uyumsuzluk") == "POZİTİF")
+
+    # Piyasa freni (XU100 veya BTC düşüş trendindeyken)
+    if piyasa_freni_aktif_mi(sembol, piyasa):
+        if piyasa == "Kripto":
+            return skor >= 92 and rsi <= 32.0 and (bool(item.get("altin_dip")) or item.get("uyumsuzluk") == "POZİTİF")
         return skor >= 90 and (bool(item.get("altin_dip")) or item.get("uyumsuzluk") == "POZİTİF")
-    return sinyal == "GÜÇLÜ AL (DİP)" or (sinyal == "AL BÖLGESİ" and skor >= 80)
+
+    return skor >= 90 or (rsi <= 28.0 and skor >= 82)
 
 
 async def arka_plan_taramasi():
